@@ -264,10 +264,13 @@ def assemble_tips_for_rule(
                     %s = ANY(application_context)
                  OR source_rule_id IS NOT NULL
               )
+            ORDER BY id DESC
             LIMIT %s
             """,
             (category or "", _DEFAULT_CANDIDATE_POOL * 10),
-            # big cap — we filter candidate_pool count after computing scores
+            # big cap — we filter candidate_pool count after computing scores.
+            # ORDER BY id DESC makes *which* rows survive the LIMIT deterministic
+            # (newest-first) instead of relying on unordered scan order.
         )
         rows = cur.fetchall()
 

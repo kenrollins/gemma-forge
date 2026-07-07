@@ -1946,6 +1946,26 @@ async def run_ralph(
                 # SUCCESS
                 logger.info("  >>> RULE REMEDIATED: %s <<<", selected["rule_id"])
                 approaches_tried.append(work_resp[:200])
+                # Record the winning attempt in episodic memory so it is
+                # persisted alongside the failures (H-03/F-04). Before this,
+                # episodic.attempts held ONLY failure entries, so the winning
+                # approach never reached the attempts table: a rule solved in
+                # run N showed the Worker only its failure trail in run N+1,
+                # and the "[PASSED]" cross-run-history branch never executed.
+                # eval_passed=True flags it so the persistence loop writes it
+                # as a passed row (and its retrievals get backfilled).
+                # Appending before the V1 success-lesson block below also
+                # means that block now saves the *success* lesson rather than
+                # the last failure's (incidentally correct; see F-09).
+                episodic.attempts.append(
+                    {
+                        "approach": work_resp[:200],
+                        "result": eval_result["summary"],
+                        "reflection": "",
+                        "lesson": f"succeeded with: {work_resp[:120]}",
+                        "eval_passed": True,
+                    }
+                )
                 state.remediated.append(
                     {
                         "rule_id": selected["rule_id"],
@@ -2513,6 +2533,21 @@ async def run_ralph(
                     "  Time budget too low for another attempt (%ds left) — skipping reflection.",
                     int(time_left),
                 )
+                # Still record this failed attempt so it is persisted (H-03/
+                # F-04). The episodic append lived only inside the reflection
+                # block above, so the FINAL failed attempt of a time-budget-
+                # escalated rule was silently dropped — losing the very
+                # attempt that exhausted the budget. No reflection here (no
+                # time), just the approach + result.
+                episodic.attempts.append(
+                    {
+                        "approach": work_resp[:200],
+                        "result": eval_result["summary"],
+                        "reflection": "",
+                        "lesson": "",
+                        "eval_passed": False,
+                    }
+                )
 
         # --- Rule complete (success or escalation) ---
         rule_wall_time = time.time() - rule_start_wall
@@ -2580,7 +2615,11 @@ async def run_ralph(
                 selected["rule_id"],
                 attempt_num,
                 att.get("approach", "")[:500],
-                False,  # individual attempts within a rule are always pre-resolution
+                # Persist the real per-attempt outcome (H-03/F-04). Only the
+                # success branch appends an entry with eval_passed=True; every
+                # failure (and every deferred item's intermediate attempts,
+                # which are genuinely pre-resolution) defaults to False.
+                att.get("eval_passed", False),
                 att.get("result", ""),
                 att.get("reflection", "")[:500],
                 att.get("lesson", "")[:200],

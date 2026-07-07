@@ -172,6 +172,39 @@ class TestMemoryStoreCRUD:
         assert attempts[0].approach == "sed -i config"
         assert attempts[0].lesson == "worked"
 
+    def test_property_winning_attempt_persists_as_passed(self, mem_store):
+        """H-03/F-04: the attempts table must record the WINNING attempt as
+        eval_passed=True so cross-run history can show the Worker what worked,
+        not only what failed. Before the fix ralph.py hardcoded eval_passed=
+        False for every persisted attempt, so query_prior_attempts never
+        returned a passed row and the '[PASSED]' render branch was dead.
+        """
+        run_id = mem_store.start_run("test", {})
+        mem_store.save_item_outcome(run_id, "rule_1", "T", "kernel", "completed", 2, 50.0)
+        # attempt 1 failed, attempt 2 (the winner) passed — mirrors what the
+        # persistence loop now writes from episodic.attempts.
+        mem_store.save_attempt(
+            run_id, "rule_1", 1, "first try", False, "clean_failure", "reflected", "l1", "", 0.0
+        )
+        mem_store.save_attempt(
+            run_id,
+            "rule_1",
+            2,
+            "the fix that worked",
+            True,
+            "eval summary",
+            "",
+            "succeeded with: X",
+            "",
+            0.0,
+        )
+        attempts = mem_store.query_prior_attempts("rule_1")
+        passed = [a for a in attempts if a.eval_passed]
+        assert len(passed) == 1  # the winning attempt is recoverable as passed
+        assert passed[0].approach == "the fix that worked"
+        # and the failure is still there, distinguished by eval_passed
+        assert any(not a.eval_passed and a.approach == "first try" for a in attempts)
+
     def test_property_deferred_outcome_promotes_in_place(self, mem_store):
         """H-02/F-14: a deferred item resolved after the loop must have its
         work_items row PROMOTED from 'deferred' to its final outcome — in

@@ -73,3 +73,23 @@
 - Remaining handoff queue for the next model: H-04, H-05, H-06, H-07, H-09, H-10, H-11, H-12
   (run_ralph decomposition, L), H-13..H-16, plus the 4 ADRs. Nothing left half-done; no blind edits
   on the god function beyond the localized, tested fixes.
+
+## Opus follow-on session (2026-07-07 later) — contained fixes + first live run
+- **Env fixed:** stale `.env` `PG_HOST` `172.21.0.4` → `172.21.0.12` (current supabase-db IP);
+  backup `.env.bak-prefable`. Full suite now runs without the 30s-per-DB-test hang.
+- **Contained fixes landed** (all green, 235 passed / mypy 45 / ruff clean; see handoff DONE block):
+  `d3683e2` H-04 · `ade3a03` H-06 · `0934aa8` H-10 · `ee402f1` H-11 · `e01dda9` H-14 · `1f46968` H-15(partial).
+  Plus journal `217edc6` (entries 45-46).
+- **H-16 reclassified** out of "contained": wiring `validate_script` is a tool-execution-boundary
+  design change (the fix_script runs inside the skill's module-level `apply_fix`; bans aren't threaded
+  there) — moved to the focused-effort bucket.
+- **Focused-effort bucket (deliberately NOT rushed before the run):** H-05 (ADR + comparison run),
+  H-07 + H-09 (fold into H-12 per arch §1), H-12 (decomposition), H-13 (detection-tuning), H-15
+  remainder, H-16. Rationale: god-function surgery before a verification run risks the run.
+- **FIRST LIVE RUN LAUNCHED:** STIG (`--skill stig-rhel9`), VM reset to golden baseline first.
+  Run log `runs/run-20260707-025100.jsonl`, console `logs/stig-run-fable-review.log`, memory run
+  `61408e2e`. Initial scan = **263 failing rules**; boundary-aware routing (H-00b) selecting cleanly;
+  startup confirmed the H-01 pooled per-skill role live (`role=forge_stig search_path=stig`). This run
+  exercises H-03/H-04/H-06/H-08 on the STIG path and regression-checks that H-01 didn't break the
+  anchor. NOTE: it does **not** test H-01/H-02 behavioral acceptance — those still need a live **CVE**
+  run (the schema-per-skill + deferred-learning paths).

@@ -50,6 +50,42 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   236 passed, mypy/ruff clean, new no-DB wiring test; behavioral acceptance (a CVE run updates
   `cve.*`, not `stig.*`) still requires a live CVE run — VM+Vuls+Postgres+Neo4j.** Source: F-12, F-13.
 
+### Opus follow-on session (2026-07-07) — contained fixes
+
+- **H-04 — Deterministic tip-candidate ordering** `[P2][S]` — commit `d3683e2`. `ORDER BY id DESC`
+  before `LIMIT` in `assemble_tips_for_rule` so which tips survive the cap is deterministic. Source: F-10.
+- **H-06 — Exact-attempt tip-follow attribution** `[P2][S]` — commit `ade3a03`.
+  `_fetch_unscored_retrievals` selects `tr.attempt_id` + joins `attempts.attempt_num` (via the pooled
+  role); `_attach_fix_scripts` uses the exact attempt, `idx//K` only as the NULL-`attempt_id` fallback.
+  +2 unit tests. Source: F-16.
+- **H-10 — Delete the dead parallel-scheduling surface** `[P1][S]` — commit `0934aa8`.
+  `Clutch.select_batch`/`recommend_workers`, `TaskGraph.get_ready_items`/`get_active_resources`, the
+  unused `_resource_map` + their tests deleted (confirmed no loop callers). Kept `Clutch.initialize`/
+  `snapshot` (documented as a difficulty model) and the TaskGraph lifecycle surface; dependency tests
+  rewritten to assert on `node.state`. Still warrants the ADR. Source: F-20.
+- **H-11 — Harden `_tools_to_functions`** `[P2][M]` — commit `ee402f1`. `list[...]`→array,
+  `Optional/Union` unwrap, `Args:`-block-only description parsing. Verified ADK `_get_declaration` and
+  pydantic `TypeAdapter` both regress the real tools; kept a controlled hand-parser (`apply_fix`
+  schema byte-identical). +8 pure tests. Source: F-17.
+- **H-14 — Cut the `rotate-ssh-keys` stub** `[P3][S]` — commit `e01dda9`. Source: skill §4.
+- **H-15 — Schema docstring hygiene (partial)** `[P3][S]` — commit `1f46968`. Fixed the
+  self-contradicting `memory_store` header (`per skill, in stig.*` → `<skill>.*`). **Not done:** the
+  broader docstring sweep + making `skill` a required arg (drop `="stig"` defaults) — left for the
+  focused effort (best after H-05). Source: F-15/F-21.
+- **Env:** stale `.env` `PG_HOST` (`172.21.0.4` → `172.21.0.12`, current supabase-db IP) fixed so live
+  tests/runs connect; backup at `.env.bak-prefable`.
+
+**Reclassified:** **H-16** (wire `validate_script`) is **not** a contained fix — the Worker's
+`fix_script` executes inside the skill's module-level `apply_fix` tool (the harness never sees it
+pre-execution) and the skill `safety_bans` aren't threaded there. Wiring a real blocking gate is a
+tool-execution-boundary design change (effort M) + a live behavior change; **moved to the focused
+effort** below, alongside the god-function work.
+
+**Still open after this session** (the focused-effort bucket — do NOT rush before a run):
+H-05 (reconcile Reflector paths; ADR + comparison run), **H-07 + H-09** (fold into H-12 per §1 so they
+land with tests), H-10's ADR, H-11 is done, **H-12** (the `run_ralph` decomposition), H-13 (finish
+detection-tuning), H-15 remainder, **H-16** (validate_script gate).
+
 ---
 
 ## TODO (ordered by value/effort, dependencies respected)

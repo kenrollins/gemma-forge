@@ -25,7 +25,6 @@ from gemma_forge.harness.ralph import (
     RunState,
     _keyword_set,
     assemble_prompt,
-    categorize_rule,
     detect_plateau,
     est_tokens,
     is_similar,
@@ -505,69 +504,10 @@ class TestRunStateSummary:
                 )
 
 
-# =============================================================================
-# Property: categorize_rule covers known categories
-# =============================================================================
-
-
-class TestCategorizeRule:
-    def test_property_aide_rules_are_integrity_monitoring(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_build_database")
-            == "integrity-monitoring"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_package_aide_installed")
-            == "integrity-monitoring"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_check_audit_tools")
-            == "integrity-monitoring"
-        )
-
-    def test_property_sudo_rules_are_privileged_access(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_sudo_remove_nopasswd")
-            == "privileged-access"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_sudoers_validate_passwd")
-            == "privileged-access"
-        )
-
-    def test_property_unknown_rules_classify_as_other(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_completely_made_up_xyz") == "other"
-        )
-        assert categorize_rule("") == "other"
-
-    def test_property_categorization_is_deterministic(self):
-        rid = "xccdf_org.ssgproject.content_rule_partition_for_var_log_audit"
-        results = [categorize_rule(rid) for _ in range(10)]
-        assert len(set(results)) == 1
-
-    def test_property_partition_rules_classify_as_filesystem(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_partition_for_var_log_audit")
-            == "filesystem"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_mount_option_home_nodev")
-            == "filesystem"
-        )
-
-    def test_property_fips_rules_classify_as_cryptography(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_enable_fips_mode") == "cryptography"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_use_fips_hashes")
-            == "cryptography"
-            or categorize_rule("xccdf_org.ssgproject.content_rule_aide_use_fips_hashes")
-            == "integrity-monitoring"
-        )
-        # Note: "aide" appears first in the check order, so aide_use_fips_hashes
-        # gets "integrity-monitoring". This is documented behavior — order matters.
+# NOTE: rule categorization is a STIG-skill concern, not a harness helper.
+# `categorize_rule` was removed from the harness (H-08/F-06); the skill owns
+# `_categorize_rule` in skills/stig-rhel9/runtime.py, and its tests live in
+# tests/test_stig_categorize.py.
 
 
 # =============================================================================

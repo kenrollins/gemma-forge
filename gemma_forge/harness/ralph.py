@@ -276,54 +276,6 @@ class SemanticMemory:
         return "\n".join(lines) if lines else ""
 
 
-def categorize_rule(rule_id: str) -> str:
-    """Classify a STIG rule into a coarse family for dashboards / analysis.
-
-    DEPRECATED: Kept for backward compatibility with existing test imports.
-    New code should use the skill runtime's categorization.
-    """
-    rid = rule_id.lower()
-    name = rid.split("content_rule_", 1)[-1]
-    if "aide" in rid:
-        return "integrity-monitoring"
-    if any(k in rid for k in ("fips", "crypto", "hash", "cipher", "ssl", "tls")):
-        return "cryptography"
-    # Partition/mount rules check before "audit" substring: rules like
-    # partition_for_var_log_audit are filesystem-shaped even though the
-    # path contains "audit". Audit rules (audit_rules_*, auditd_*) start
-    # with the audit prefix, never with partition_for_ / mount_option_,
-    # so they still fall through to the audit branch below.
-    if name.startswith("partition_for_") or name.startswith("mount_option_"):
-        return "filesystem"
-    if "audit" in rid:
-        return "audit"
-    if "sudo" in rid or "nopasswd" in rid:
-        return "privileged-access"
-    if "partition" in rid or "mount" in rid:
-        return "filesystem"
-    if "selinux" in rid:
-        return "mac"
-    if any(k in rid for k in ("kernel", "sysctl", "grub", "boot")):
-        return "kernel"
-    if any(k in rid for k in ("firewall", "firewalld", "iptables")):
-        return "network-firewall"
-    if "ssh" in rid:
-        return "ssh"
-    if any(k in rid for k in ("password", "pam", "faillock")):
-        return "authentication"
-    if any(k in rid for k in ("banner", "motd", "issue")):
-        return "banner"
-    if any(k in rid for k in ("package", "rpm", "dnf", "gpg")):
-        return "package-management"
-    if any(k in rid for k in ("log", "rsyslog", "journald")):
-        return "logging"
-    if "service" in rid or "systemd" in rid:
-        return "service-config"
-    if any(k in rid for k in ("user", "account", "umask")):
-        return "user-account"
-    return "other"
-
-
 def reflection_first_sentence(text: str) -> str:
     """Extract the first meaningful sentence for plateau detection."""
     if not text:

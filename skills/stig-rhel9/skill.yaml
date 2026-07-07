@@ -37,6 +37,18 @@ validators:
     success_pattern: "HEALTHY"
     failure_pattern: "UNHEALTHY"
 
+# Safety bans — regexes the harness rejects in any generated fix script.
+# Previously hardcoded in the harness as SemanticMemory.ALWAYS_BANNED
+# (a STIG/Linux-VM policy leaking into the skill-agnostic core); now
+# skill-declared (H-08/F-06). Stopping sshd/firewalld or rebooting the
+# target would break the mission app or sever the SSH control channel.
+safety_bans:
+  - '\bsystemctl\s+(stop|disable)\s+sshd'
+  - '\bsystemctl\s+(stop|disable)\s+firewalld'
+  - '\breboot\b'
+  - '\bshutdown\b'
+  - '\binit\s+[06]\b'
+
 stig:
   profile: "xccdf_org.ssgproject.content_profile_stig"
   datastream: "/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml"

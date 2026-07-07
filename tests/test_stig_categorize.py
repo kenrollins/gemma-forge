@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from gemma_forge.skills.loader import load_skill
+
 _RUNTIME_PATH = Path(__file__).parent.parent / "skills" / "stig-rhel9" / "runtime.py"
 
 
@@ -93,6 +95,35 @@ class TestCategorizeRule:
             "cryptography",
             "integrity-monitoring",
         )
+
+
+# =============================================================================
+# Property: safety bans are skill-declared, not harness-hardcoded (H-08/F-06)
+# =============================================================================
+
+
+_EXPECTED_SAFETY_BANS = {
+    r"\bsystemctl\s+(stop|disable)\s+sshd",
+    r"\bsystemctl\s+(stop|disable)\s+firewalld",
+    r"\breboot\b",
+    r"\bshutdown\b",
+    r"\binit\s+[06]\b",
+}
+
+
+class TestSkillSafetyBansDeclared:
+    """The sshd/firewalld/reboot safety list moved out of the harness
+    (SemanticMemory.ALWAYS_BANNED) into the skill manifests. Both host-
+    mutating skills must declare it so the harness holds no skill-specific
+    policy."""
+
+    def test_stig_declares_safety_bans(self):
+        skill = load_skill("stig-rhel9")
+        assert set(skill.manifest.safety_bans) == _EXPECTED_SAFETY_BANS
+
+    def test_cve_declares_safety_bans(self):
+        skill = load_skill("cve-response")
+        assert set(skill.manifest.safety_bans) == _EXPECTED_SAFETY_BANS
 
 
 if __name__ == "__main__":

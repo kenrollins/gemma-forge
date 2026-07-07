@@ -38,7 +38,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import yaml
 from google.adk.agents.llm_agent import Agent
@@ -237,19 +237,25 @@ class SemanticMemory:
     banned_patterns: list = field(default_factory=list)  # regex patterns to reject
     preferred_approaches: list = field(default_factory=list)
     lessons: list = field(default_factory=list)
-
-    # Always-banned for safety
-    ALWAYS_BANNED: ClassVar[list[str]] = [
-        r"\bsystemctl\s+(stop|disable)\s+sshd",
-        r"\bsystemctl\s+(stop|disable)\s+firewalld",
-        r"\breboot\b",
-        r"\bshutdown\b",
-        r"\binit\s+[06]\b",
-    ]
+    # Skill-declared always-ban regexes (safety). Seeded from the skill
+    # manifest's `safety_bans` at run start (H-08/F-06) so the harness holds
+    # no skill-specific policy. The prior hardcoded ALWAYS_BANNED list
+    # (sshd/firewalld stop, reboot, shutdown, init 0/6) was STIG/Linux-VM
+    # policy living in the skill-agnostic core; it now lives in the STIG and
+    # CVE manifests. Empty when no skill declares any.
+    safety_bans: list = field(default_factory=list)
 
     def validate_script(self, script: str) -> tuple:
-        """Check script against all bans. Returns (ok, reason)."""
-        for pattern in self.ALWAYS_BANNED + self.banned_patterns:
+        """Check a script against all bans. Returns (ok, reason).
+
+        NOTE (H-08): this method currently has NO caller in the harness loop
+        — it is a latent safety gate (pre-existing; not introduced here).
+        Wiring it into the Worker apply path is separate follow-up work (see
+        the handoff queue). It is kept and parameterized so that when it is
+        wired, the ban list is skill-owned rather than hardcoded in the
+        harness.
+        """
+        for pattern in self.safety_bans + self.banned_patterns:
             if re.search(pattern, script, re.IGNORECASE):
                 return False, f"Script contains banned pattern: {pattern}"
         return True, "ok"
@@ -1095,6 +1101,11 @@ async def run_ralph(
     logger.info("")
 
     state = RunState()
+    # Seed skill-declared safety bans (H-08/F-06). The harness holds no
+    # skill-specific safety policy; each skill's manifest declares its own
+    # `safety_bans` regexes (STIG/CVE ship the sshd/firewalld/reboot list).
+    if skill:
+        state.semantic.safety_bans = list(skill.manifest.safety_bans)
 
     # Emit skill manifest for the UI
     if skill:

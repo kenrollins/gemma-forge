@@ -23,6 +23,7 @@ from __future__ import annotations
 from gemma_forge.harness.ralph import (
     EpisodicMemory,
     RunState,
+    SemanticMemory,
     _keyword_set,
     assemble_prompt,
     detect_plateau,
@@ -31,6 +32,52 @@ from gemma_forge.harness.ralph import (
     match_rule_in_response,
     reflection_first_sentence,
 )
+
+# =============================================================================
+# Property: SemanticMemory.validate_script honors skill-declared safety_bans
+# Failure mode addressed: STIG-specific policy hardcoded in the harness (F-06)
+# =============================================================================
+
+
+_STIG_BANS = [
+    r"\bsystemctl\s+(stop|disable)\s+sshd",
+    r"\bsystemctl\s+(stop|disable)\s+firewalld",
+    r"\breboot\b",
+    r"\bshutdown\b",
+    r"\binit\s+[06]\b",
+]
+
+
+class TestSemanticMemorySafetyBans:
+    """Safety bans are skill-declared (seeded into SemanticMemory), not a
+    harness constant. validate_script must reject them and the caller-supplied
+    banned_patterns, and pass clean scripts."""
+
+    def test_default_has_no_bans(self):
+        # A skill that declares no safety_bans gets an empty list — the
+        # harness contributes none of its own.
+        sm = SemanticMemory()
+        assert sm.safety_bans == []
+        ok, _ = sm.validate_script("systemctl stop sshd")
+        assert ok  # nothing is banned when the skill declared nothing
+
+    def test_seeded_safety_ban_rejects(self):
+        sm = SemanticMemory(safety_bans=list(_STIG_BANS))
+        ok, reason = sm.validate_script("systemctl stop sshd  # oops")
+        assert not ok
+        assert "banned" in reason.lower()
+
+    def test_clean_script_passes(self):
+        sm = SemanticMemory(safety_bans=list(_STIG_BANS))
+        ok, reason = sm.validate_script("dnf -y install aide && aide --init")
+        assert ok
+        assert reason == "ok"
+
+    def test_caller_banned_patterns_also_apply(self):
+        sm = SemanticMemory(safety_bans=[], banned_patterns=[r"rm\s+-rf\s+/"])
+        ok, _ = sm.validate_script("rm -rf / --no-preserve-root")
+        assert not ok
+
 
 # =============================================================================
 # Property: match_rule_in_response resolves Architect free-text to one rule

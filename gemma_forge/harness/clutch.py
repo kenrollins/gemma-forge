@@ -1,27 +1,27 @@
-"""Adaptive concurrency controller — the "clutch."
+"""The "clutch" — a per-category difficulty model.
 
-The clutch decides how many work items to process in parallel based on:
-1. Learned difficulty from prior runs (via the MemoryStore protocol)
-2. Resource conflict constraints (via TaskGraph)
-3. A configurable max concurrency ceiling
+The clutch learns how hard each work-item category is from prior runs
+(via the MemoryStore protocol) and exposes that as a read-only summary:
+per-category success rates, average attempts, and a recommended
+concurrency *label* for the dashboard.
 
-The metaphor: a clutch transfers power from the engine (GPU) to the
-wheels (workers). When the engine has spare capacity and the road is
-smooth (easy items), engage more gears. When the road is rough (hard
-items with high failure rates), disengage and go serial.
-
-First run: no prior data → serial (max_workers=1).
-Subsequent runs: difficulty model informs concurrency per category.
+Historically the clutch was meant to be a live adaptive concurrency
+controller — engage more parallel workers on easy categories, disengage
+to serial on hard ones (the automotive metaphor: a clutch transfers power
+from the engine/GPU to the wheels/workers only when the road is smooth).
+That scheduling surface has been removed: the v5 harness runs strictly
+SERIAL, so nothing consumed the batch-selection or worker-recommendation
+methods. What remains is the difficulty model and its snapshot, which the
+harness emits as ``clutch_initialized`` telemetry.
 
 The clutch is skill-agnostic — it operates on CategoryStats from the
-MemoryStore and WorkItem metadata from the TaskGraph.
+MemoryStore.
 """
 
 import logging
 from dataclasses import dataclass, field
 
 from gemma_forge.harness.memory_store import CategoryStats, MemoryStoreProtocol
-from gemma_forge.harness.task_graph import TaskGraph
 
 logger = logging.getLogger(__name__)
 
@@ -50,18 +50,18 @@ class ClutchState:
 
 
 class Clutch:
-    """Adaptive concurrency controller.
+    """Per-category difficulty model (NOT a live scheduler).
+
+    Reads CategoryStats from the MemoryStore and summarizes, per category,
+    how well prior runs did (success rate, average attempts) plus a
+    concurrency *label* for the dashboard. It does not select batches or
+    drive parallel execution — the v5 harness runs strictly serial and
+    parallel execution is not wired.
 
     Usage:
         clutch = Clutch(config, mem_store)
-        clutch.initialize()  # loads difficulty model from prior runs
-
-        # During the run, ask how many workers for a given category
-        n = clutch.recommend_workers("authentication")  # → 3 (easy)
-        n = clutch.recommend_workers("integrity-monitoring")  # → 1 (hard)
-
-        # Get items to process in parallel
-        items = clutch.select_batch(task_graph)
+        clutch.initialize()  # loads the difficulty model from prior runs
+        clutch.snapshot()    # difficulty summary for telemetry / dashboard
     """
 
     def __init__(
@@ -130,56 +130,6 @@ class Clutch:
                 dec["avg_attempts"],
                 dec["workers"],
             )
-
-    def recommend_workers(self, category: str) -> int:
-        """How many parallel workers for items in this category?"""
-        if not self.state.has_prior_data:
-            return self.config.default_workers_no_data
-
-        cs = self._category_stats.get(category)
-        if cs is None:
-            return self.config.default_workers_no_data
-
-        if cs.success_rate >= self.config.easy_threshold:
-            return self.config.max_workers
-        elif cs.success_rate >= self.config.hard_threshold:
-            return 2
-        else:
-            return 1
-
-    def select_batch(self, graph: TaskGraph, active_resources: set[str] | None = None) -> list:
-        """Select the next batch of items to process in parallel.
-
-        Returns up to N ready items where N is determined by the
-        difficulty of the available items' categories.
-        """
-        if active_resources is None:
-            active_resources = graph.get_active_resources()
-
-        ready = graph.get_ready_items(active_resources=active_resources)
-        if not ready:
-            return []
-
-        # Determine batch size from the easiest available category
-        # (process easy items in parallel while hard items queue)
-        max_batch = 1
-        for item in ready:
-            rec = self.recommend_workers(item.category)
-            max_batch = max(max_batch, rec)
-
-        # Cap at the config ceiling
-        max_batch = min(max_batch, self.config.max_workers)
-
-        # Select items, preferring easy categories first
-        if self.state.has_prior_data:
-            ready.sort(
-                key=lambda item: (
-                    self._category_stats.get(item.category, CategoryStats()).success_rate
-                ),
-                reverse=True,
-            )  # highest success rate first
-
-        return ready[:max_batch]
 
     def snapshot(self) -> dict:
         """State snapshot for event logging / dashboard."""

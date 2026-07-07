@@ -26,13 +26,11 @@ from pathlib import Path
 import pytest
 from psycopg_pool import ConnectionPool
 
-from gemma_forge.harness.clutch import Clutch, ClutchConfig
+from gemma_forge.harness.clutch import Clutch
 from gemma_forge.harness.db import _conninfo, _load_dotenv_once
-from gemma_forge.harness.interfaces import WorkItem
 from gemma_forge.harness.memory_store import (
     PostgresMemoryStore,
 )
-from gemma_forge.harness.task_graph import TaskGraph
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = REPO_ROOT / "migrations" / "stig"
@@ -341,30 +339,6 @@ class TestClutchDecisions:
         assert clutch.state.recommended_workers == 1
         assert not clutch.state.has_prior_data
 
-    def test_property_easy_categories_get_max_workers(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-        assert clutch.recommend_workers("authentication") == 3
-
-    def test_property_hard_categories_get_serial(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-        assert clutch.recommend_workers("integrity-monitoring") == 1
-
-    def test_property_unknown_category_gets_default(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-        assert clutch.recommend_workers("never-seen-before") == 1
-
-    def test_property_max_workers_respects_ceiling(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=2), mem_store=mem_store)
-        clutch.initialize()
-        assert clutch.recommend_workers("authentication") <= 2
-
     def test_property_snapshot_is_complete(self, mem_store):
         _populate_two_runs(mem_store)
         clutch = Clutch(mem_store=mem_store)
@@ -375,83 +349,3 @@ class TestClutchDecisions:
         assert "has_prior_data" in snap
         assert snap["has_prior_data"] is True
         assert "authentication" in snap["category_decisions"]
-
-
-# =============================================================================
-# Clutch: batch selection
-# =============================================================================
-
-
-class TestClutchBatchSelection:
-    def test_property_batch_from_easy_category(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-
-        graph = TaskGraph()
-        graph.add_items(
-            [
-                WorkItem(id="a1", title="A1", category="authentication"),
-                WorkItem(id="a2", title="A2", category="authentication"),
-                WorkItem(id="a3", title="A3", category="authentication"),
-            ]
-        )
-        batch = clutch.select_batch(graph)
-        assert len(batch) == 3
-
-    def test_property_batch_from_hard_category(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-
-        graph = TaskGraph()
-        graph.add_items(
-            [
-                WorkItem(id="i1", title="I1", category="integrity-monitoring"),
-                WorkItem(id="i2", title="I2", category="integrity-monitoring"),
-            ]
-        )
-        batch = clutch.select_batch(graph)
-        assert len(batch) >= 1
-
-    def test_property_batch_respects_resource_conflicts(self, mem_store):
-        _populate_two_runs(mem_store)
-        clutch = Clutch(config=ClutchConfig(max_workers=3), mem_store=mem_store)
-        clutch.initialize()
-
-        graph = TaskGraph()
-        graph.add_items(
-            [
-                WorkItem(
-                    id="a1",
-                    title="A1",
-                    category="authentication",
-                    resources=["/etc/pam.d/system-auth"],
-                ),
-                WorkItem(
-                    id="a2",
-                    title="A2",
-                    category="authentication",
-                    resources=["/etc/pam.d/system-auth"],
-                ),
-                WorkItem(
-                    id="a3",
-                    title="A3",
-                    category="authentication",
-                    resources=["/etc/ssh/sshd_config"],
-                ),
-            ]
-        )
-        graph.mark_active("a1")
-        active_res = graph.get_active_resources()
-        batch = clutch.select_batch(graph, active_resources=active_res)
-        batch_ids = {item.id for item in batch}
-        assert "a2" not in batch_ids
-        assert "a3" in batch_ids
-
-    def test_property_empty_graph_returns_empty_batch(self, mem_store):
-        clutch = Clutch(mem_store=mem_store)
-        clutch.initialize()
-        graph = TaskGraph()
-        batch = clutch.select_batch(graph)
-        assert batch == []

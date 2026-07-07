@@ -1,13 +1,15 @@
-"""Property tests for the task graph — DAG scheduling with dependency awareness.
+"""Property tests for the task graph — DAG lifecycle with dependency awareness.
 
 These tests verify the graph's properties without any skill-specific logic:
-  - Independent items can all be scheduled
-  - Blocked items are not schedulable until dependencies resolve
+  - Independent items all land in the QUEUED (selectable) state
+  - Blocked items stay BLOCKED until dependencies resolve
   - Completing a dependency unblocks its dependents
   - Escalating a dependency cascades to dependents
   - Cycle detection prevents circular dependencies
-  - Resource conflict detection prevents parallel conflicts
   - Graph snapshot is always structurally valid
+
+Note: the v5 harness runs strictly serial; item *selection* is the run
+loop's job. These tests assert on node lifecycle state directly.
 """
 
 from gemma_forge.harness.interfaces import WorkItem
@@ -30,28 +32,30 @@ def _item(
     )
 
 
-class TestGraphScheduling:
-    """Property: independent items are all schedulable."""
+def _ready_ids(g: TaskGraph) -> set:
+    """IDs of items currently selectable — QUEUED with all deps resolved.
 
-    def test_all_independent_items_are_ready(self):
+    Mirrors what the run loop picks up next; asserts the lifecycle state
+    machine (add/mark_* transitions) without a scheduling surface.
+    """
+    return {nid for nid, node in g.nodes.items() if node.state == NodeState.QUEUED}
+
+
+class TestGraphLifecycle:
+    """Property: items land in the expected lifecycle state."""
+
+    def test_all_independent_items_are_queued(self):
         g = TaskGraph()
         items = [_item("a"), _item("b"), _item("c")]
         g.add_items(items)
-        ready = g.get_ready_items()
-        assert len(ready) == 3
-        assert {i.id for i in ready} == {"a", "b", "c"}
+        assert _ready_ids(g) == {"a", "b", "c"}
 
-    def test_empty_graph_returns_no_ready_items(self):
-        g = TaskGraph()
-        assert g.get_ready_items() == []
-
-    def test_active_items_are_not_ready(self):
+    def test_active_items_leave_the_queued_set(self):
         g = TaskGraph()
         g.add_items([_item("a"), _item("b")])
         g.mark_active("a")
-        ready = g.get_ready_items()
-        assert len(ready) == 1
-        assert ready[0].id == "b"
+        assert _ready_ids(g) == {"b"}
+        assert g.nodes["a"].state == NodeState.ACTIVE
 
 
 class TestDependencyResolution:
@@ -60,9 +64,7 @@ class TestDependencyResolution:
     def test_dependent_item_is_blocked(self):
         g = TaskGraph()
         g.add_items([_item("base"), _item("child", depends_on=["base"])])
-        ready = g.get_ready_items()
-        assert len(ready) == 1
-        assert ready[0].id == "base"
+        assert _ready_ids(g) == {"base"}
         assert g.nodes["child"].state == NodeState.BLOCKED
 
     def test_completing_dependency_unblocks_child(self):
@@ -70,8 +72,7 @@ class TestDependencyResolution:
         g.add_items([_item("base"), _item("child", depends_on=["base"])])
         g.mark_active("base")
         g.mark_completed("base")
-        ready = g.get_ready_items()
-        assert any(i.id == "child" for i in ready)
+        assert "child" in _ready_ids(g)
 
     def test_chain_dependency_a_b_c(self):
         g = TaskGraph()
@@ -83,24 +84,23 @@ class TestDependencyResolution:
             ]
         )
         # Only a is ready
-        assert [i.id for i in g.get_ready_items()] == ["a"]
+        assert _ready_ids(g) == {"a"}
         g.mark_active("a")
         g.mark_completed("a")
         # Now b is ready, c still blocked
-        ready_ids = {i.id for i in g.get_ready_items()}
+        ready_ids = _ready_ids(g)
         assert "b" in ready_ids
         assert "c" not in ready_ids
         g.mark_active("b")
         g.mark_completed("b")
         # Now c is ready
-        assert any(i.id == "c" for i in g.get_ready_items())
+        assert "c" in _ready_ids(g)
 
     def test_skip_counts_as_resolved(self):
         g = TaskGraph()
         g.add_items([_item("base"), _item("child", depends_on=["base"])])
         g.mark_skipped("base")
-        ready = g.get_ready_items()
-        assert any(i.id == "child" for i in ready)
+        assert "child" in _ready_ids(g)
 
 
 class TestEscalationCascade:
@@ -164,50 +164,18 @@ class TestCycleDetection:
         assert result is False
 
 
-class TestResourceConflicts:
-    """Property: items touching the same resource are not scheduled together."""
-
-    def test_conflicting_resources_serialized(self):
-        g = TaskGraph()
-        g.add_items(
-            [
-                _item("a", resources=["/etc/ssh/sshd_config"]),
-                _item("b", resources=["/etc/ssh/sshd_config"]),
-                _item("c", resources=["/etc/pam.d/system-auth"]),
-            ]
-        )
-        g.mark_active("a")
-        active_res = g.get_active_resources()
-        ready = g.get_ready_items(active_resources=active_res)
-        ready_ids = {i.id for i in ready}
-        assert "b" not in ready_ids  # conflicts with a
-        assert "c" in ready_ids  # no conflict
-
-    def test_no_conflict_when_nothing_active(self):
-        g = TaskGraph()
-        g.add_items(
-            [
-                _item("a", resources=["/etc/ssh/sshd_config"]),
-                _item("b", resources=["/etc/ssh/sshd_config"]),
-            ]
-        )
-        ready = g.get_ready_items(active_resources=set())
-        assert len(ready) == 2
-
-
 class TestDiscoveredDependencies:
     """Property: runtime-discovered dependencies are added correctly."""
 
     def test_discovered_dependency_blocks_item(self):
         g = TaskGraph()
         g.add_items([_item("base"), _item("child")])
-        # Both are initially ready
-        assert len(g.get_ready_items()) == 2
+        # Both are initially selectable
+        assert _ready_ids(g) == {"base", "child"}
         # Discover dependency at runtime
         g.add_dependency("child", "base")
-        ready = g.get_ready_items()
-        assert len(ready) == 1
-        assert ready[0].id == "base"
+        assert _ready_ids(g) == {"base"}
+        assert g.nodes["child"].state == NodeState.BLOCKED
 
     def test_failure_clustering(self):
         g = TaskGraph()

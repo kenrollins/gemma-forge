@@ -27,6 +27,13 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   `save_item_outcome` to upsert the "deferred" row to completed/escalated in place; apply-phase
   wall_time preserved on the envelope. New DB test proves in-place promotion. **Static + fast-suite
   verified; live CVE-run acceptance still pending** (VM+Vuls+Postgres). Source: F-14.
+- **H-03 — Persist winning attempts; unbreak the dead `[PASSED]` branch** `[P1][M]` — commit
+  `4ebddf4`. Success branch appends a winning `eval_passed=True` episodic entry; persistence loop
+  writes the real per-attempt outcome (not hardcoded False); the `time_left<=60` path now records the
+  final failed attempt instead of dropping it. Incidentally fixes F-09 (success-lesson block now
+  saves the success lesson). New DB test proves a passed attempt round-trips. **Static + fast-suite
+  verified (220 passed); live-run acceptance (a `[PASSED]` line in the next run's prompt) pending.**
+  Source: F-04 (+F-09 incidental).
 
 ---
 
@@ -67,7 +74,7 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
 - **Journal-worthy:** yes — "the deferrable skill (CVE) couldn't learn from the very code path built
   for it, because its outcomes were frozen at 'deferred'."
 
-### H-03 — Persist winning attempts; stop recording only failures  [P1][effort M]
+### H-03 — Persist winning attempts; stop recording only failures  [P1][effort M]  — ✅ DONE (commit `4ebddf4`; see DONE block. Live-run acceptance pending.)
 - **Do:** (1) In the success branch, append a success entry to `episodic.attempts` (approach =
   `work_resp`, result = eval summary, lesson = the success-Reflector distillate when available). (2)
   In the end-of-rule persistence loop, pass the real per-attempt `eval_passed` (True for the winning

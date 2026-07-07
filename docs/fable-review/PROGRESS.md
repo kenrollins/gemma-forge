@@ -40,16 +40,19 @@
 - `74fa8ff` — refactor(harness): delete dead legacy loop.py + AUDITOR_INSTRUCTION (F-18); DEF-22 resolved
 - `bd3d3b1` — docs(review): the four Fable review deliverables + PROGRESS
 - `1448fda` — fix(harness): promote deferred items' work_items outcome after resolution (H-02/F-14) + DB test
+- `7c2d6b9` — docs(review): checkpoint H-02 done; IMPLEMENT ledger
+- `4ebddf4` — fix(harness): persist winning attempts; unbreak dead [PASSED] branch (H-03/F-04, +F-09) + DB test
 
 ## IMPLEMENT phase (2026-07-07 continuation) — cashing findings into fixes
 - [x] **H-02** (F-14) — deferred work_items promotion — commit `1448fda`. Static + fast-suite verified
       (219 passed); live CVE-run acceptance pending.
-- [ ] **H-03** (F-04) — persist winning attempts / unbreak dead `[PASSED]` branch — IN PROGRESS
-- [ ] **H-08** (F-06) — relocate STIG policy (categorize_rule, ALWAYS_BANNED) out of harness
+- [x] **H-03** (F-04, +F-09 incidental) — persist winning attempts / unbreak dead `[PASSED]` branch —
+      commit `4ebddf4`. Static + fast-suite verified (220 passed); live-run acceptance pending.
+- [ ] **H-08** (F-06) — relocate STIG policy (categorize_rule, ALWAYS_BANNED) out of harness — IN PROGRESS
 - [ ] **H-01** (F-12, P0) — dream pass through pooled per-skill role (static verify only tonight)
 
 ## Where I stopped and why
-- **Review phase complete** (4 commits) + **IMPLEMENT phase in progress**: H-02 landed (`1448fda`).
-  Now starting H-03. Order per IMPLEMENT.md: H-02 ✓ → H-03 → H-08 → H-01.
-- Baseline green after H-02: 219 passed, mypy clean, ruff clean.
+- **Review phase complete** (4 commits) + **IMPLEMENT phase**: H-02 (`1448fda`) and H-03 (`4ebddf4`)
+  landed. Now starting H-08. Order per IMPLEMENT.md: H-02 ✓ → H-03 ✓ → H-08 → H-01.
+- Baseline green after H-03: 220 passed, mypy clean, ruff clean.
 - Nothing left half-done. No blind edits on the god function beyond the localized, tested fixes.

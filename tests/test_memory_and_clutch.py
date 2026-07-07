@@ -172,6 +172,28 @@ class TestMemoryStoreCRUD:
         assert attempts[0].approach == "sed -i config"
         assert attempts[0].lesson == "worked"
 
+    def test_property_deferred_outcome_promotes_in_place(self, mem_store):
+        """H-02/F-14: a deferred item resolved after the loop must have its
+        work_items row PROMOTED from 'deferred' to its final outcome — in
+        place, not duplicated. This is the DB mechanism the deferred-
+        resolution phase relies on: get_category_stats/dream count only
+        completed/escalated, so a row stuck at 'deferred' is invisible to
+        cross-run learning.
+        """
+        run_id = mem_store.start_run("test", {})
+        # Deferred branch writes the row as "deferred" during the loop.
+        mem_store.save_item_outcome(run_id, "cve_1", "RHSA-1", "kernel", "deferred", 1, 40.0)
+        # A deferred item at this point is counted as neither completed nor
+        # escalated (get_category_stats filters to those two outcomes).
+        assert mem_store.get_category_stats() == []
+        # Post-loop resolution promotes it (same run_id + item_id → upsert).
+        mem_store.save_item_outcome(run_id, "cve_1", "RHSA-1", "kernel", "completed", 1, 40.0)
+        stats = mem_store.get_category_stats()
+        assert len(stats) == 1  # exactly one row — promoted in place, not duplicated
+        assert stats[0].category == "kernel"
+        assert stats[0].completed == 1
+        assert stats[0].total_items == 1
+
     def test_property_summary_is_readable(self, mem_store):
         run_id = mem_store.start_run("test", {})
         mem_store.save_item_outcome(run_id, "r1", "T", "k", "completed", 1, 10.0)

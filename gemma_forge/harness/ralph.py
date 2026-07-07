@@ -1892,6 +1892,10 @@ async def run_ralph(
                         "iteration": outer_iter,
                         "deferred_reason": eval_result_obj.failure_mode.value,
                         "eval_summary": eval_result_obj.summary[:300],
+                        # Preserve the apply-phase wall time so the post-loop
+                        # promotion (deferred → completed/escalated) doesn't
+                        # overwrite work_items.wall_time_s with 0. See H-02/F-14.
+                        "wall_time_s": round(time.time() - rule_start_wall, 1),
                         "_item": work_item,
                     }
                 )
@@ -2712,6 +2716,17 @@ async def run_ralph(
                     },
                 )
                 for pv in items:
+                    # Promote work_items deferred → escalated (H-02/F-14) so a
+                    # resolution that raised doesn't freeze the row at "deferred".
+                    mem_store.save_item_outcome(
+                        mem_run_id,
+                        pv["rule_id"],
+                        pv["title"],
+                        pv["category"],
+                        "escalated",
+                        pv["attempt"],
+                        pv.get("wall_time_s", 0.0),
+                    )
                     state.escalated.append(
                         {
                             **pv,
@@ -2757,6 +2772,24 @@ async def run_ralph(
                     },
                 )
 
+                # Promote the work_items row from "deferred" to its resolved
+                # outcome (H-02/F-14). The deferred branch wrote outcome=
+                # "deferred"; without this update it stays "deferred" forever,
+                # so get_category_stats and the dream pass (which count only
+                # completed/escalated) never see the item — the deferrable
+                # skill's primary outcome path produces zero cross-run
+                # learning. The ON CONFLICT (run_id, item_id) upsert in
+                # save_item_outcome updates the existing row in place.
+                mem_store.save_item_outcome(
+                    mem_run_id,
+                    pv["rule_id"],
+                    pv["title"],
+                    pv["category"],
+                    "completed" if outcome.passed else "escalated",
+                    pv["attempt"],
+                    pv.get("wall_time_s", 0.0),
+                )
+
                 if outcome.passed:
                     logger.info(
                         "  >>> DEFERRED-VERIFIED: %s (%s) <<<", outcome.rule_id, outcome.reason
@@ -2791,6 +2824,18 @@ async def run_ralph(
                     logger.warning(
                         "resolve_deferred returned no outcome for %s — escalating",
                         pv["rule_id"],
+                    )
+                    # Promote work_items deferred → escalated (H-02/F-14): a
+                    # skill that silently dropped an item must not leave its
+                    # row frozen at "deferred".
+                    mem_store.save_item_outcome(
+                        mem_run_id,
+                        pv["rule_id"],
+                        pv["title"],
+                        pv["category"],
+                        "escalated",
+                        pv["attempt"],
+                        pv.get("wall_time_s", 0.0),
                     )
                     state.escalated.append(
                         {

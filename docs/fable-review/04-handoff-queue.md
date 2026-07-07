@@ -41,12 +41,20 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   of SCAP categorization and ban regexes. **Discovery:** `SemanticMemory.validate_script` has **no
   caller** — a pre-existing latent safety gate; parameterized but not wired (see new **H-16**).
   Fully verified (226 passed, mypy/ruff clean). Source: F-06.
+- **H-01 — Route the dream pass through the pooled per-skill role (P0)** `[P0][M]` — commit `124d331`.
+  All DB access in `dream/pass_.py` now goes through `get_pool(f"forge_{schema}")` (search_path pinned
+  by the role); every `SET search_path TO stig`, `forge_admin`, `psycopg.connect`, and the duplicate
+  `_pg_conninfo`/`_load_env` are gone; `compute_category_credits`/`rebuild_lessons_projection`/
+  `_resolve_jsonl_path` take a `skill` param; the hardcoded skill-dir map → `find_skill_dir_by_schema`.
+  Privilege-safe (verified against migration GRANTs; same pattern eviction.py uses). **Static-only:
+  236 passed, mypy/ruff clean, new no-DB wiring test; behavioral acceptance (a CVE run updates
+  `cve.*`, not `stig.*`) still requires a live CVE run — VM+Vuls+Postgres+Neo4j.** Source: F-12, F-13.
 
 ---
 
 ## TODO (ordered by value/effort, dependencies respected)
 
-### H-01 — Route the dream pass through the pooled per-skill role (fixes hardcoded `stig`)  [P0][effort M]
+### H-01 — Route the dream pass through the pooled per-skill role (fixes hardcoded `stig`)  [P0][effort M]  — ✅ DONE (commit `124d331`; see DONE block. Static-only; live CVE-run acceptance pending.)
 - **Do:** In `gemma_forge/dream/pass_.py`, replace every `psycopg.connect(_pg_conninfo("forge_admin"))`
   + manual `SET search_path TO stig` with `get_pool(f"forge_{schema}")` from
   `gemma_forge.harness.db` (the pooled role has `search_path` pinned at bootstrap, so no `SET` is

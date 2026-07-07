@@ -45,8 +45,10 @@
 - `7774173` — docs(review): checkpoint H-03 done
 - `32b775d` — refactor(harness): remove STIG categorize_rule from harness (H-08a/F-06) + relocated tests
 - `cc799cc` — refactor(harness): make safety bans skill-declared, not harness-hardcoded (H-08b/F-06)
+- `24d1501` — docs(review): checkpoint H-08 done; file H-16
+- `124d331` — fix(dream): route dream pass through pooled per-skill role; kill hardcoded stig (H-01/F-12,F-13)
 
-## IMPLEMENT phase (2026-07-07 continuation) — cashing findings into fixes
+## IMPLEMENT phase (2026-07-07 continuation) — cashing findings into fixes — COMPLETE
 - [x] **H-02** (F-14) — deferred work_items promotion — commit `1448fda`. Static + fast-suite verified
       (219 passed); live CVE-run acceptance pending.
 - [x] **H-03** (F-04, +F-09 incidental) — persist winning attempts / unbreak dead `[PASSED]` branch —
@@ -54,13 +56,20 @@
 - [x] **H-08** (F-06) — relocate STIG policy out of harness — commits `32b775d` + `cc799cc`. Harness
       grep-clean of SCAP categorization + ban regexes; safety bans now skill-declared. 226 passed.
       Discovered `validate_script` has no caller → filed **H-16** (wire the safety gate).
-- [ ] **H-01** (F-12, P0) — dream pass through pooled per-skill role (static verify only tonight) — IN PROGRESS
+- [x] **H-01** (F-12/F-13, P0) — dream pass through pooled per-skill role — commit `124d331`. All
+      `search_path TO stig`/`forge_admin`/`psycopg.connect` gone; skill-parameterized. Static-only
+      (236 passed, new no-DB wiring test); **live CVE-run acceptance pending** (must update cve.*, not stig.*).
 
 ## Where I stopped and why
-- **Review phase complete** (4 commits) + **IMPLEMENT phase**: H-02, H-03, H-08 all landed. Now
-  starting H-01 (the P0, static-verify-only tonight). Order per IMPLEMENT.md: H-02 ✓ → H-03 ✓ →
-  H-08 ✓ → H-01.
-- Baseline green after H-08: 226 passed, mypy 45 files, ruff clean.
-- New handoff item filed: **H-16** (wire the now-parameterized but uncalled `validate_script` safety
-  gate into the Worker apply path).
-- Nothing left half-done. No blind edits on the god function beyond the localized, tested fixes.
+- **Review phase complete + IMPLEMENT phase complete.** All four IMPLEMENT.md items landed:
+  H-02 ✓ (`1448fda`) → H-03 ✓ (`4ebddf4`) → H-08 ✓ (`32b775d`+`cc799cc`) → H-01 ✓ (`124d331`).
+- Final baseline: **236 passed**, 28 deselected (slow), mypy 45 files clean, ruff clean.
+- **What still needs a human/live run** (all documented in the handoff DONE block): H-01, H-02, H-03
+  are static + fast-suite verified but their behavioral acceptance needs a live CVE/STIG run
+  (VM+Vuls+Postgres+Neo4j) — none of that was runnable tonight. The logic is verified statically;
+  the run is the last mile.
+- New handoff item filed during the work: **H-16** (wire the now-parameterized but uncalled
+  `validate_script` safety gate into the Worker apply path).
+- Remaining handoff queue for the next model: H-04, H-05, H-06, H-07, H-09, H-10, H-11, H-12
+  (run_ralph decomposition, L), H-13..H-16, plus the 4 ADRs. Nothing left half-done; no blind edits
+  on the god function beyond the localized, tested fixes.

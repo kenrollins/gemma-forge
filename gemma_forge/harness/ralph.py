@@ -532,6 +532,55 @@ def detect_plateau(recent_reflections: list, window: int = 3, min_shared: int = 
     return len(intersection) >= min_shared
 
 
+def match_rule_in_response(candidates: list[dict], response: str) -> dict | None:
+    """Identify which candidate work item the Architect named in free text.
+
+    The Architect replies in prose; the harness must map that back to exactly
+    one candidate. Two properties matter and the naive ``rule_id in response``
+    substring test violates both:
+
+    1. **Boundary safety.** Work-item ids have prefix relationships (a STIG
+       rule id can be a strict substring of a longer one). A bare ``in`` test
+       matches the shorter id even when the Architect named the longer one.
+       We require the character following the match to not continue the
+       identifier (``[\\w-]``), and we try the **longest** ids first so the
+       most specific id wins when several match. (A trailing ``.`` is treated
+       as a boundary, not part of the id — work-item ids carry dots only in
+       their fixed prefix, e.g. ``xccdf_org.ssgproject.content_rule_*``, and
+       never end on one, so a sentence-final period still matches.)
+    2. **Determinism over list order.** The naive loop returned the first
+       list-order match; longest-first makes the result independent of pool
+       ordering.
+
+    Returns the matched candidate dict, or ``None`` if nothing matched (the
+    caller decides the fallback — historically ``candidate_pool[0]``). A
+    full-phrase title match is used only as a fallback after id matching,
+    since titles are short and can appear incidentally in prose.
+
+    Pure function (no I/O) so it is exhaustively unit-testable — see
+    tests/test_harness_helpers.py::TestMatchRuleInResponse.
+    """
+    if not response or not candidates:
+        return None
+    # Longest rule_id first: when ids share a prefix, the most specific match
+    # wins regardless of candidate list order.
+    for rule in sorted(candidates, key=lambda r: len(r.get("rule_id", "")), reverse=True):
+        rid = rule.get("rule_id", "")
+        if not rid:
+            continue
+        # Right-boundary check: the id must not be immediately followed by a
+        # character that would make it a fragment of a longer identifier.
+        if re.search(re.escape(rid) + r"(?![\w-])", response):
+            return rule
+    # Title fallback — require the full title to appear as a phrase.
+    low = response.lower()
+    for rule in candidates:
+        title = (rule.get("title") or "").lower().strip()
+        if title and title in low:
+            return rule
+    return None
+
+
 @dataclass
 class RunState:
     """Persistent state across the entire run."""
@@ -1412,34 +1461,32 @@ async def run_ralph(
         )
         arch_resp = await _run_agent_turn(architect, session_service, arch_msg, run_log)
 
-        # Check for SKIP
+        # Check for SKIP. Match against the visible pool (not the full
+        # failing list) so a SKIP can't silently retire an
+        # ordering-deferred rule the Architect was never shown. Boundary-
+        # aware match avoids skipping the wrong rule on a prefix collision.
         if "SKIP:" in arch_resp.upper():
-            for rule in state.failing_rules:
-                if rule["rule_id"] in arch_resp:
-                    logger.info(">>> SKIPPED: %s <<<", rule["rule_id"])
-                    state.skipped.append(
-                        {**rule, "reason": arch_resp[:150], "iteration": outer_iter}
-                    )
-                    state.failing_rules = [
-                        r for r in state.failing_rules if r["rule_id"] != rule["rule_id"]
-                    ]
-                    graph.mark_skipped(rule["rule_id"])
-                    run_log.log(
-                        "skip", "architect", {"rule_id": rule["rule_id"], "reason": arch_resp[:150]}
-                    )
-                    break
+            rule = match_rule_in_response(candidate_pool, arch_resp)
+            if rule is not None:
+                logger.info(">>> SKIPPED: %s <<<", rule["rule_id"])
+                state.skipped.append({**rule, "reason": arch_resp[:150], "iteration": outer_iter})
+                state.failing_rules = [
+                    r for r in state.failing_rules if r["rule_id"] != rule["rule_id"]
+                ]
+                graph.mark_skipped(rule["rule_id"])
+                run_log.log(
+                    "skip", "architect", {"rule_id": rule["rule_id"], "reason": arch_resp[:150]}
+                )
             continue
 
         # Identify selected rule — match against the visible pool only.
-        # If the Architect hallucinates a deferred rule_id (uncommon),
-        # fall back to the first visible rule rather than silently
-        # running a deferred rule.
-        selected = None
-        for rule in candidate_pool:
-            if rule["rule_id"] in arch_resp or rule["title"].lower() in arch_resp.lower():
-                selected = rule
-                break
-        if not selected:
+        # Boundary-aware, longest-id-first matching (F-03): a rule whose id
+        # is a substring of another no longer steals the selection, and the
+        # result is independent of candidate_pool ordering. If the Architect
+        # hallucinates a deferred/unknown rule_id, fall back to the first
+        # visible rule rather than silently running a deferred rule.
+        selected = match_rule_in_response(candidate_pool, arch_resp)
+        if selected is None:
             selected = candidate_pool[0]
 
         state.current_rule = selected

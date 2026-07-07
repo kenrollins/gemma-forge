@@ -29,8 +29,81 @@ from gemma_forge.harness.ralph import (
     detect_plateau,
     est_tokens,
     is_similar,
+    match_rule_in_response,
     reflection_first_sentence,
 )
+
+# =============================================================================
+# Property: match_rule_in_response resolves Architect free-text to one rule
+# Failure mode addressed: fragile substring agent-routing (F-03)
+# =============================================================================
+
+
+class TestMatchRuleInResponse:
+    """The router must map Architect prose to exactly one candidate without
+    letting a prefix-substring id or incidental title text mis-route."""
+
+    def _c(self, *ids):
+        return [{"rule_id": i, "title": i.replace("_", " ")} for i in ids]
+
+    def test_exact_id_match(self):
+        cands = self._c("content_rule_ssh_banner", "content_rule_audit_dac")
+        got = match_rule_in_response(cands, "I will fix content_rule_audit_dac now.")
+        assert got is not None and got["rule_id"] == "content_rule_audit_dac"
+
+    def test_prefix_id_does_not_steal_longer_match(self):
+        # The shorter id is a strict substring of the longer one. Architect
+        # names the longer one; the shorter must NOT be selected.
+        cands = self._c(
+            "content_rule_audit_privileged_commands",
+            "content_rule_audit_privileged_commands_sudo",
+        )
+        got = match_rule_in_response(
+            cands, "Select content_rule_audit_privileged_commands_sudo please."
+        )
+        assert got["rule_id"] == "content_rule_audit_privileged_commands_sudo"
+
+    def test_longest_first_independent_of_list_order(self):
+        # Same as above but the shorter id is listed first — result must not
+        # depend on ordering.
+        cands = self._c(
+            "content_rule_audit_privileged_commands",
+            "content_rule_audit_privileged_commands_sudo",
+        )
+        text = "Go with content_rule_audit_privileged_commands_sudo."
+        assert match_rule_in_response(cands, text)["rule_id"].endswith("_sudo")
+
+    def test_boundary_blocks_fragment_match(self):
+        # The response mentions only the longer id; a candidate that is a
+        # strict prefix of it must not match on the fragment.
+        cands = self._c("content_rule_audit_privileged_commands")
+        text = "Working on content_rule_audit_privileged_commands_sudo (not in pool)."
+        # The prefix candidate is followed by '_sudo' in the text → no match.
+        assert match_rule_in_response(cands, text) is None
+
+    def test_no_match_returns_none(self):
+        cands = self._c("content_rule_a", "content_rule_b")
+        assert match_rule_in_response(cands, "I cannot decide.") is None
+
+    def test_empty_inputs_return_none(self):
+        assert match_rule_in_response([], "content_rule_a") is None
+        assert match_rule_in_response(self._c("content_rule_a"), "") is None
+
+    def test_title_fallback_when_no_id(self):
+        cands = [{"rule_id": "r1", "title": "Enable FIPS mode"}]
+        got = match_rule_in_response(cands, "Let us Enable FIPS mode on the host.")
+        assert got is not None and got["rule_id"] == "r1"
+
+    def test_id_match_preferred_over_title(self):
+        cands = [
+            {"rule_id": "content_rule_x", "title": "generic"},
+            {"rule_id": "content_rule_y", "title": "the plan"},
+        ]
+        # 'the plan' (a title) appears, but an explicit id is also present —
+        # id wins.
+        got = match_rule_in_response(cands, "the plan is content_rule_x")
+        assert got["rule_id"] == "content_rule_x"
+
 
 # =============================================================================
 # Property: assemble_prompt output never exceeds the token budget

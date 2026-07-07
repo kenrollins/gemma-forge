@@ -38,12 +38,18 @@
 - `a77f6a3` — fix(harness): make run_ralph rule path skill-agnostic; drop dead code (F-01/F-06/F-11)
 - `51bee07` — fix(harness): boundary-aware Architect→rule routing (F-03) + 9 tests
 - `74fa8ff` — refactor(harness): delete dead legacy loop.py + AUDITOR_INSTRUCTION (F-18); DEF-22 resolved
+- `bd3d3b1` — docs(review): the four Fable review deliverables + PROGRESS
+- `1448fda` — fix(harness): promote deferred items' work_items outcome after resolution (H-02/F-14) + DB test
+
+## IMPLEMENT phase (2026-07-07 continuation) — cashing findings into fixes
+- [x] **H-02** (F-14) — deferred work_items promotion — commit `1448fda`. Static + fast-suite verified
+      (219 passed); live CVE-run acceptance pending.
+- [ ] **H-03** (F-04) — persist winning attempts / unbreak dead `[PASSED]` branch — IN PROGRESS
+- [ ] **H-08** (F-06) — relocate STIG policy (categorize_rule, ALWAYS_BANNED) out of harness
+- [ ] **H-01** (F-12, P0) — dream pass through pooled per-skill role (static verify only tonight)
 
 ## Where I stopped and why
-- **Review complete.** All four output files populated; 4 commits applied on
-  `fable/review-2026-07-07`; baseline green (218 passed, mypy 45, ruff clean). The review-doc commit
-  itself is the last action.
-- Highest-priority handoff items for the next model (see `04-handoff-queue.md`): **H-01** (dream-pass
-  hardcoded-`stig` schema bug, P0 — corrupts non-STIG memory today), **H-02** (deferred items can't
-  learn, P1), **H-03** (winning attempts never persisted, P1). Then H-12 (run_ralph decomposition, L).
-- Nothing left half-done. No blind edits attempted on the god function (per mission).
+- **Review phase complete** (4 commits) + **IMPLEMENT phase in progress**: H-02 landed (`1448fda`).
+  Now starting H-03. Order per IMPLEMENT.md: H-02 ✓ → H-03 → H-08 → H-01.
+- Baseline green after H-02: 219 passed, mypy clean, ruff clean.
+- Nothing left half-done. No blind edits on the god function beyond the localized, tested fixes.

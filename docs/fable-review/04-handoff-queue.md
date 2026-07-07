@@ -22,6 +22,11 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   wired into selection and SKIP. Source: F-03.
 - **H-00c — Delete dead `loop.py` + `AUDITOR_INSTRUCTION`** `[P2][S]` — commit `74fa8ff`.
   DEF-22 marked resolved. Source: F-18.
+- **H-02 — Promote deferred items' `work_items` outcome after resolution** `[P1][S]` — commit
+  `1448fda`. All three deferred-phase paths (resolved / resolve-raised / no-outcome) now call
+  `save_item_outcome` to upsert the "deferred" row to completed/escalated in place; apply-phase
+  wall_time preserved on the envelope. New DB test proves in-place promotion. **Static + fast-suite
+  verified; live CVE-run acceptance still pending** (VM+Vuls+Postgres). Source: F-14.
 
 ---
 
@@ -47,7 +52,7 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
 - **Journal-worthy:** yes — "the shared consolidation engine had a skill's name baked into it; every
   non-STIG run had been credit-assigning against the wrong schema."
 
-### H-02 — Promote deferred items' `work_items` outcome after resolution  [P1][effort S]
+### H-02 — Promote deferred items' `work_items` outcome after resolution  [P1][effort S]  — ✅ DONE (commit `1448fda`; see DONE block. Live CVE-run acceptance still pending.)
 - **Do:** In the deferred-resolution routing loop, after deciding `outcome.passed`, call
   `mem_store.save_item_outcome(mem_run_id, pv["rule_id"], pv["title"], pv["category"], "completed" if
   outcome.passed else "escalated", pv["attempt"], wall_time_s)`. The `ON CONFLICT (run_id, item_id)`

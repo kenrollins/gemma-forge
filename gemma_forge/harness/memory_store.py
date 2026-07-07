@@ -6,7 +6,7 @@ difficulty estimates across runs. Phase C3 of the memory refactor
 backed one running against the shared Supabase Postgres on the host
 (database ``gemma_forge``, schema named after the skill).
 
-Schema (per skill, in ``stig.*``):
+Schema (one per skill, in ``<skill>.*`` — e.g. ``stig.*``, ``cve.*``):
   runs             — one row per harness execution
   work_items       — outcomes per work item per run
   attempts         — decision traces: approach, evaluation, reflection

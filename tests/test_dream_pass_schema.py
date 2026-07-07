@@ -14,6 +14,7 @@ CVE run: VM + Vuls + Postgres + Neo4j).
 import inspect
 
 from gemma_forge.dream.pass_ import (
+    _attach_fix_scripts,
     _resolve_jsonl_path,
     _schema_of,
     compute_category_credits,
@@ -69,3 +70,44 @@ class TestDreamPassAcceptsSkill:
 
     def test_run_dream_pass_still_takes_skill(self):
         assert "skill" in inspect.signature(run_dream_pass).parameters
+
+
+class TestAttachFixScripts:
+    """`_attach_fix_scripts` maps each retrieval to the fix_script that ran in
+    the same (rule_id, attempt_num, tip_id) — H-06/F-16. When
+    tip_retrievals.attempt_id is populated (attempt_num carried via the join),
+    it must attribute to the EXACT attempt even if a Worker prompt carried a
+    number of tips != K (5). Positional idx//K bucketing is the fallback for
+    legacy rows where attempt_id (and thus attempt_num) is NULL."""
+
+    def test_exact_attribution_when_attempt_num_present(self):
+        # A rule whose attempt 1 carried 3 tips and attempt 2 carried 2 tips.
+        # Positional idx//5 bucketing would put ALL 5 in attempt 1 (wrong);
+        # the join-supplied attempt_num must attribute correctly.
+        retrievals = [
+            {"id": 1, "tip_id": 10, "rule_id": "R", "retrieved_at": 1, "attempt_num": 1},
+            {"id": 2, "tip_id": 11, "rule_id": "R", "retrieved_at": 2, "attempt_num": 1},
+            {"id": 3, "tip_id": 12, "rule_id": "R", "retrieved_at": 3, "attempt_num": 1},
+            {"id": 4, "tip_id": 20, "rule_id": "R", "retrieved_at": 4, "attempt_num": 2},
+            {"id": 5, "tip_id": 21, "rule_id": "R", "retrieved_at": 5, "attempt_num": 2},
+        ]
+        script_map = {
+            ("R", 1, 10): "script_A1",
+            ("R", 1, 11): "script_A1",
+            ("R", 1, 12): "script_A1",
+            ("R", 2, 20): "script_A2",
+            ("R", 2, 21): "script_A2",
+        }
+        out = {r["id"]: r["fix_script"] for r in _attach_fix_scripts(retrievals, script_map)}
+        assert out == {1: "script_A1", 2: "script_A1", 3: "script_A1", 4: "script_A2", 5: "script_A2"}
+
+    def test_positional_fallback_when_attempt_num_null(self):
+        # Legacy rows: attempt_num is None, so idx//K (K=5) buckets by order.
+        retrievals = [
+            {"id": i, "tip_id": 100 + i, "rule_id": "R", "retrieved_at": i, "attempt_num": None}
+            for i in range(1, 8)  # 7 rows -> attempt 1 (first 5), attempt 2 (next 2)
+        ]
+        script_map = {("R", 1, 100 + i): "A1" for i in range(1, 6)}
+        script_map.update({("R", 2, 100 + i): "A2" for i in range(6, 8)})
+        out = {r["id"]: r["fix_script"] for r in _attach_fix_scripts(retrievals, script_map)}
+        assert out == {1: "A1", 2: "A1", 3: "A1", 4: "A1", 5: "A1", 6: "A2", 7: "A2"}

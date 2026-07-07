@@ -546,18 +546,26 @@ def _parse_run_for_tip_followscoring(jsonl_path: Path) -> dict[tuple[str, int, i
 def _fetch_unscored_retrievals(skill: str, run_id: str) -> list[dict]:
     """Fetch retrievals from this run that still need tip_followed scoring.
 
-    Returns rows with (id, tip_id, rule_id, tip_text, retrieved_at). The
-    Worker's fix_script comes from JSONL parsing — see
-    ``_parse_run_for_tip_followscoring`` — because attempts.approach is
-    a 500-char-truncated narrative, not the actual script the Worker ran.
+    Returns rows with (id, tip_id, rule_id, tip_text, retrieved_at,
+    attempt_id, attempt_num). The Worker's fix_script comes from JSONL
+    parsing — see ``_parse_run_for_tip_followscoring`` — because
+    attempts.approach is a 500-char-truncated narrative, not the actual
+    script the Worker ran.
+
+    ``attempt_id`` is the FK into ``attempts`` (DEF-27+; NULL on legacy
+    runs). We LEFT JOIN ``attempts`` to carry the exact ``attempt_num`` so
+    ``_attach_fix_scripts`` can attribute each retrieval to the precise
+    attempt instead of inferring it positionally.
     """
     pool = get_pool(f"forge_{_schema_of(skill)}")
     with pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT tr.id, tr.tip_id, tr.rule_id, t.text, tr.retrieved_at
+            SELECT tr.id, tr.tip_id, tr.rule_id, t.text, tr.retrieved_at,
+                   tr.attempt_id, a.attempt_num
             FROM tip_retrievals tr
             JOIN tips t ON t.id = tr.tip_id
+            LEFT JOIN attempts a ON a.id = tr.attempt_id
             WHERE tr.run_id = %s
               AND tr.tip_followed_computed_at IS NULL
               AND tr.outcome_value IS NOT NULL
@@ -567,7 +575,15 @@ def _fetch_unscored_retrievals(skill: str, run_id: str) -> list[dict]:
             (run_id,),
         ).fetchall()
     return [
-        {"id": r[0], "tip_id": r[1], "rule_id": r[2], "tip_text": r[3], "retrieved_at": r[4]}
+        {
+            "id": r[0],
+            "tip_id": r[1],
+            "rule_id": r[2],
+            "tip_text": r[3],
+            "retrieved_at": r[4],
+            "attempt_id": r[5],
+            "attempt_num": r[6],
+        }
         for r in rows
     ]
 
@@ -578,24 +594,30 @@ def _attach_fix_scripts(
 ) -> list[dict]:
     """For each retrieval, pick the fix_script for (rule_id, attempt_num, tip_id).
 
-    Without ``tip_retrievals.attempt_id`` (NULL on pre-DEF-27 runs), we
-    use retrieved_at ordering within a rule to infer attempt_num: the
-    first 5 retrievals for a rule belong to attempt 1, the next 5 to
-    attempt 2, etc. New runs (with attempt_id populated) can swap this
-    out for a clean DB lookup — see TODO marker in the code.
+    When ``tip_retrievals.attempt_id`` is populated (DEF-27 and later runs),
+    each retrieval carries the joined ``attempts.attempt_num`` and is
+    attributed to the EXACT attempt — correct even when a Worker prompt
+    carried a number of tips other than ``K``. Only pre-DEF-27 legacy rows
+    (attempt_id NULL, so attempt_num is None) fall back to inferring
+    attempt_num from retrieved_at ordering within a rule: the first ``K``
+    retrievals belong to attempt 1, the next ``K`` to attempt 2, etc.
     """
-    # Group retrievals by rule, ordered by retrieved_at. Assume k=5 per
-    # attempt (RetrievedTip.rank goes 1..5 per assemble_tips_for_rule).
+    # Group retrievals by rule, ordered by retrieved_at. The positional
+    # fallback assumes k=5 per attempt (RetrievedTip.rank goes 1..5 per
+    # assemble_tips_for_rule) — used only for NULL-attempt_id legacy rows.
     by_rule: dict[str, list[dict]] = {}
     for r in retrievals:
         by_rule.setdefault(r["rule_id"], []).append(r)
-    K = 5  # default top-k retrievals per Worker prompt
+    K = 5  # default top-k retrievals per Worker prompt (legacy fallback only)
     out: list[dict] = []
     for rid, rows in by_rule.items():
         rows.sort(key=lambda x: x["retrieved_at"])
         for idx, row in enumerate(rows):
-            inferred_attempt = (idx // K) + 1
-            key = (rid, inferred_attempt, row["tip_id"])
+            attempt_num = row.get("attempt_num")
+            if attempt_num is None:
+                # Pre-DEF-27 legacy row: infer attempt from retrieved_at order.
+                attempt_num = (idx // K) + 1
+            key = (rid, attempt_num, row["tip_id"])
             row["fix_script"] = script_map.get(key)
             out.append(row)
     return out

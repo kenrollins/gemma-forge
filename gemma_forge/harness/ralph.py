@@ -942,6 +942,13 @@ async def run_ralph(
     work_prompt = skill.get_prompt("worker") if skill else WORKER_INSTRUCTION
     ref_prompt = skill.get_prompt("reflector") if skill else REFLECTOR_INSTRUCTION
 
+    # Skill-agnostic work-item noun for harness-authored prompt framing.
+    # The manifest already declares this (UIConfig.work_item — "STIG rule",
+    # "CVE", "certificate"…); the harness must not hardcode "STIG rule" into
+    # the Worker's user message or every non-STIG skill gets wrong-domain
+    # framing injected under its skill-correct system prompt. (F-01)
+    work_noun = skill.manifest.ui.work_item if skill else "work item"
+
     # Wire agents to skill-provided tools via the interfaces
     scan_tool = runtime.get_scan_tool()
     agent_tools = runtime.executor.get_agent_tools()
@@ -1436,7 +1443,14 @@ async def run_ralph(
             selected = candidate_pool[0]
 
         state.current_rule = selected
-        rule_category = selected.get("category", categorize_rule(selected["rule_id"]))
+        # Every ``selected`` dict is built with a ``category`` key from the
+        # WorkItem (scan loop above), so this is always the skill-provided
+        # category. The prior ``categorize_rule(...)`` default was a STIG-
+        # specific fallback that (a) never fired — the key is always present —
+        # yet (b) still executed on every iteration because Python evaluates
+        # default arguments eagerly. Use the key directly; the deprecated
+        # STIG categorizer no longer runs from the harness. (F-06)
+        rule_category = selected.get("category") or "uncategorized"
         work_item: WorkItem = selected.get(
             "_item",
             WorkItem(id=selected["rule_id"], title=selected["title"], category=rule_category),
@@ -1514,7 +1528,6 @@ async def run_ralph(
             )
 
             attempt_phase_timing: dict = {}
-            time.time()
 
             # Worker prompt — assembled under token budget.
             # Full context budget: 16K max_model_len
@@ -1537,7 +1550,7 @@ async def run_ralph(
                 (
                     0,
                     "rule_identity",
-                    f"Fix this STIG rule:\n  Rule: {selected['rule_id']}\n  Title: {selected['title']}",
+                    f"Fix this {work_noun}:\n  Rule: {selected['rule_id']}\n  Title: {selected['title']}",
                 )
             )
 

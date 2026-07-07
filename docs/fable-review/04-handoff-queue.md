@@ -34,6 +34,13 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   saves the success lesson). New DB test proves a passed attempt round-trips. **Static + fast-suite
   verified (220 passed); live-run acceptance (a `[PASSED]` line in the next run's prompt) pending.**
   Source: F-04 (+F-09 incidental).
+- **H-08 — Relocate STIG policy (`categorize_rule`, `ALWAYS_BANNED`) out of the harness** `[P1][M]` —
+  commits `32b775d` (categorize_rule deleted from harness; tests → `tests/test_stig_categorize.py`)
+  + `cc799cc` (`ALWAYS_BANNED` → skill-declared `safety_bans`: new SkillManifest field, SemanticMemory
+  instance field seeded from the manifest, declared in stig-rhel9 + cve-response). Harness grep-clean
+  of SCAP categorization and ban regexes. **Discovery:** `SemanticMemory.validate_script` has **no
+  caller** — a pre-existing latent safety gate; parameterized but not wired (see new **H-16**).
+  Fully verified (226 passed, mypy/ruff clean). Source: F-06.
 
 ---
 
@@ -150,7 +157,7 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   those rules.
 - **Source:** F-08.
 
-### H-08 — Relocate STIG-specific policy out of the harness  [P1][effort M]
+### H-08 — Relocate STIG-specific policy out of the harness  [P1][effort M]  — ✅ DONE (commits `32b775d` + `cc799cc`; see DONE block)
 - **Do:** (1) Move `categorize_rule` from `ralph.py` into the STIG skill (it already has
   `_categorize_rule` in `skills/stig-rhel9/runtime.py:792` — dedupe to one); update
   `tests/test_harness_helpers.py` which imports it from `ralph`. (2) Make
@@ -255,6 +262,22 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
 - **Acceptance:** no docstring claims a fixed `stig` schema for skill-parameterized code; calling a
   memory function without a skill is a type error, not a silent STIG operation.
 - **Source:** F-21.
+
+### H-16 — Wire `SemanticMemory.validate_script` into the Worker apply path  [P2][effort M]
+- **Do:** `SemanticMemory.validate_script` (now parameterized by skill-declared `safety_bans`, H-08)
+  is a **latent safety gate with no caller** — a Worker-generated `fix_script` is never checked
+  against the bans before execution. Wire it: before `runtime.executor.apply(...)` runs the fix,
+  call `state.semantic.validate_script(fix_script)` and, on a hit, reject the attempt (treat as a
+  failed apply → reflect + retry) rather than executing a script that stops sshd/reboots the box.
+  Note the fix_script is inside the Worker's `apply_fix` tool call, so the check belongs either in
+  the skill Executor.apply or at the harness boundary that invokes the tool — decide and document.
+- **Where:** `gemma_forge/harness/ralph.py` (the Worker turn / apply path, ~line 1789 area where
+  `work_resp`/the tool call is processed) and/or the skill `Executor.apply` implementations.
+- **Depends on:** H-08 (done — bans are now skill-declared and seeded).
+- **Acceptance:** a Worker fix_script containing `systemctl stop sshd` (or a skill's declared ban) is
+  rejected before execution and the attempt is reflected/retried; a clean script runs. Add a test.
+- **Source:** discovered during H-08 (F-06); the ban list was enforcement-shaped but never enforced.
+- **Note:** this is the "give BANNED a real home" thread that also touches H-05 (structured bans).
 
 ---
 

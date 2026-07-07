@@ -42,17 +42,25 @@
 - `1448fda` — fix(harness): promote deferred items' work_items outcome after resolution (H-02/F-14) + DB test
 - `7c2d6b9` — docs(review): checkpoint H-02 done; IMPLEMENT ledger
 - `4ebddf4` — fix(harness): persist winning attempts; unbreak dead [PASSED] branch (H-03/F-04, +F-09) + DB test
+- `7774173` — docs(review): checkpoint H-03 done
+- `32b775d` — refactor(harness): remove STIG categorize_rule from harness (H-08a/F-06) + relocated tests
+- `cc799cc` — refactor(harness): make safety bans skill-declared, not harness-hardcoded (H-08b/F-06)
 
 ## IMPLEMENT phase (2026-07-07 continuation) — cashing findings into fixes
 - [x] **H-02** (F-14) — deferred work_items promotion — commit `1448fda`. Static + fast-suite verified
       (219 passed); live CVE-run acceptance pending.
 - [x] **H-03** (F-04, +F-09 incidental) — persist winning attempts / unbreak dead `[PASSED]` branch —
       commit `4ebddf4`. Static + fast-suite verified (220 passed); live-run acceptance pending.
-- [ ] **H-08** (F-06) — relocate STIG policy (categorize_rule, ALWAYS_BANNED) out of harness — IN PROGRESS
-- [ ] **H-01** (F-12, P0) — dream pass through pooled per-skill role (static verify only tonight)
+- [x] **H-08** (F-06) — relocate STIG policy out of harness — commits `32b775d` + `cc799cc`. Harness
+      grep-clean of SCAP categorization + ban regexes; safety bans now skill-declared. 226 passed.
+      Discovered `validate_script` has no caller → filed **H-16** (wire the safety gate).
+- [ ] **H-01** (F-12, P0) — dream pass through pooled per-skill role (static verify only tonight) — IN PROGRESS
 
 ## Where I stopped and why
-- **Review phase complete** (4 commits) + **IMPLEMENT phase**: H-02 (`1448fda`) and H-03 (`4ebddf4`)
-  landed. Now starting H-08. Order per IMPLEMENT.md: H-02 ✓ → H-03 ✓ → H-08 → H-01.
-- Baseline green after H-03: 220 passed, mypy clean, ruff clean.
+- **Review phase complete** (4 commits) + **IMPLEMENT phase**: H-02, H-03, H-08 all landed. Now
+  starting H-01 (the P0, static-verify-only tonight). Order per IMPLEMENT.md: H-02 ✓ → H-03 ✓ →
+  H-08 ✓ → H-01.
+- Baseline green after H-08: 226 passed, mypy 45 files, ruff clean.
+- New handoff item filed: **H-16** (wire the now-parameterized but uncalled `validate_script` safety
+  gate into the Worker apply path).
 - Nothing left half-done. No blind edits on the god function beyond the localized, tested fixes.

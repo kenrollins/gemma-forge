@@ -49,6 +49,12 @@ at handoff: **218 passed / 28 deselected (slow), mypy 45 files clean, ruff clean
   Privilege-safe (verified against migration GRANTs; same pattern eviction.py uses). **Static-only:
   236 passed, mypy/ruff clean, new no-DB wiring test; behavioral acceptance (a CVE run updates
   `cve.*`, not `stig.*`) still requires a live CVE run — VM+Vuls+Postgres+Neo4j.** Source: F-12, F-13.
+  **✅ BEHAVIORALLY VERIFIED 2026-07-09** (CVE run `cdf0888b-3ab`): the CVE run's dream pass logged
+  `skill=cve … 115 Postgres lessons_current rows updated` — it wrote to `cve.lessons_current`, NOT
+  `stig`. Independently, the per-skill role enforces it: a query of `stig.*` via the `forge_cve` role
+  returns `permission denied for schema stig`, so the bug class is now privilege-blocked, not merely
+  avoided. (That CVE run's *remediation* data was invalid — VM baseline clock was 46 days stale, so
+  every `dnf` upgrade hit `Curl error 60`; the run was cleaned from `cve.*`. See H-17.)
 
 ### Opus follow-on session (2026-07-07) — contained fixes
 
@@ -322,6 +328,26 @@ detection-tuning), H-15 remainder, **H-16** (validate_script gate).
   rejected before execution and the attempt is reflected/retried; a clean script runs. Add a test.
 - **Source:** discovered during H-08 (F-06); the ban list was enforcement-shaped but never enforced.
 - **Note:** this is the "give BANNED a real home" thread that also touches H-05 (structured bans).
+
+### H-17 — CVE Evaluator false-positives a failed apply as "remediated"  [P1][effort M]  — NEW (found 2026-07-09)
+- **Do:** In the CVE skill's `Evaluator.evaluate` (`skills/cve-response/runtime.py`), an advisory is
+  marked **remediated** whenever the narrow Vuls re-scan reports it absent — *even when the preceding
+  `apply_cve_fix` failed* (dnf exit≠0, "Packages upgraded: 0"). Observed live: run `cdf0888b-3ab`
+  reported `fixed:55` while every `dnf upgrade` failed with `Curl error 60` (SSL cert not-yet-valid);
+  the Reflector itself flagged the contradiction ("attempt actually failed … but outcome was PASSED").
+  A "cleared" re-scan must be corroborated by a successful apply (or an explicit "already-satisfied"
+  signal) before counting as remediated — otherwise a transient dnf/network failure, or a re-scan that
+  errors/returns empty, reads as success. Distinguish `apply_failed` from `genuinely_absent`.
+- **Where:** `skills/cve-response/runtime.py` — `apply()` return contract (surface dnf exit code +
+  "packages upgraded" count) and `evaluate()` (require a successful apply, or a scan that positively
+  confirms the package version, not just advisory-absence).
+- **Depends on:** none. Independent of the environment bug that surfaced it.
+- **Acceptance:** an advisory whose `dnf` apply returns non-zero / 0 packages is NOT counted
+  remediated; a genuinely-already-patched advisory still is. Add a test with a failed-apply fixture.
+- **Source:** discovered during the 2026-07-09 CVE verification run. **Environmental note:** the trigger
+  was the VM baseline snapshot's stale clock (frozen ~2026-05-24; chronyd can't step a 46-day skew on
+  the libvirt NAT net) → Rocky mirror TLS certs read "not yet valid". A real CVE run needs the baseline
+  **re-snapshotted with a current clock** (or a post-reset `chronyc makestep`/`date -s`) — separate task.
 
 ---
 

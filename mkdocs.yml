@@ -210,6 +210,7 @@ nav:
       - MTP speculative decoding silently breaks naive SSE token counters: journal/gotchas/mtp-streaming-usage.md
       - Five things smokes caught in Phase 3 of the pen-test skill: journal/gotchas/pentest-phase-3-architectural-surprises.md
       - Shared memory DB leaks lessons across skills: journal/gotchas/shared-memory-db.md
+      - Baseline snapshot clock skew breaks dnf/TLS: journal/gotchas/baseline-clock-skew.md
   - Reference:
       - Adding a Skill: adding-a-skill.md
       - ADRs:

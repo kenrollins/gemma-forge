@@ -344,10 +344,14 @@ detection-tuning), H-15 remainder, **H-16** (validate_script gate).
 - **Depends on:** none. Independent of the environment bug that surfaced it.
 - **Acceptance:** an advisory whose `dnf` apply returns non-zero / 0 packages is NOT counted
   remediated; a genuinely-already-patched advisory still is. Add a test with a failed-apply fixture.
-- **Source:** discovered during the 2026-07-09 CVE verification run. **Environmental note:** the trigger
-  was the VM baseline snapshot's stale clock (frozen ~2026-05-24; chronyd can't step a 46-day skew on
-  the libvirt NAT net) → Rocky mirror TLS certs read "not yet valid". A real CVE run needs the baseline
-  **re-snapshotted with a current clock** (or a post-reset `chronyc makestep`/`date -s`) — separate task.
+- **Source:** discovered during the 2026-07-09 CVE verification run. **Environmental trigger — NOW
+  FIXED:** the VM baseline snapshot's stale clock (frozen ~2026-05-24; chronyd can't step a 46-day
+  skew on the libvirt NAT net) made Rocky mirror TLS certs read "not yet valid". Fixed in
+  `infra/vm/scripts/vm-snapshot.sh`: the `restore` path now syncs the guest clock to host UTC when
+  restoring `baseline` (verified: `make vm-reset` → dnf/TLS OK). Write-up: gotcha
+  `baseline-clock-skew`. So H-17 itself (the Evaluator false-positive) is now reproducible on a
+  *working* VM and can be fixed + tested for real. A genuine behavioral CVE remediation run is
+  unblocked.
 
 ---
 

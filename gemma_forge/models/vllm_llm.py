@@ -73,9 +73,7 @@ _SCALAR_TYPE_MAP: dict[Any, str] = {
 _DOCSTRING_ARG_HEADERS = ("args:", "arguments:", "parameters:")
 
 # A single "name: description" (or "name (type): description") Args entry.
-_ARG_ENTRY_RE = re.compile(
-    r"^(?P<name>[A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:\s*(?P<desc>.*)$"
-)
+_ARG_ENTRY_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:\s*(?P<desc>.*)$")
 
 
 def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
@@ -154,9 +152,7 @@ def _parse_arg_descriptions(doc: str) -> dict[str, str]:
     if not any(line.strip() for line in block):
         return {}
 
-    entry_indent = min(
-        len(line) - len(line.lstrip()) for line in block if line.strip()
-    )
+    entry_indent = min(len(line) - len(line.lstrip()) for line in block if line.strip())
 
     descriptions: dict[str, str] = {}
     current: str | None = None

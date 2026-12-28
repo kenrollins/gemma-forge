@@ -99,7 +99,13 @@ class TestAttachFixScripts:
             ("R", 2, 21): "script_A2",
         }
         out = {r["id"]: r["fix_script"] for r in _attach_fix_scripts(retrievals, script_map)}
-        assert out == {1: "script_A1", 2: "script_A1", 3: "script_A1", 4: "script_A2", 5: "script_A2"}
+        assert out == {
+            1: "script_A1",
+            2: "script_A1",
+            3: "script_A1",
+            4: "script_A2",
+            5: "script_A2",
+        }
 
     def test_positional_fallback_when_attempt_num_null(self):
         # Legacy rows: attempt_num is None, so idx//K (K=5) buckets by order.

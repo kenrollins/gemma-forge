@@ -23,14 +23,133 @@ from __future__ import annotations
 from gemma_forge.harness.ralph import (
     EpisodicMemory,
     RunState,
+    SemanticMemory,
     _keyword_set,
     assemble_prompt,
-    categorize_rule,
     detect_plateau,
     est_tokens,
     is_similar,
+    match_rule_in_response,
     reflection_first_sentence,
 )
+
+# =============================================================================
+# Property: SemanticMemory.validate_script honors skill-declared safety_bans
+# Failure mode addressed: STIG-specific policy hardcoded in the harness (F-06)
+# =============================================================================
+
+
+_STIG_BANS = [
+    r"\bsystemctl\s+(stop|disable)\s+sshd",
+    r"\bsystemctl\s+(stop|disable)\s+firewalld",
+    r"\breboot\b",
+    r"\bshutdown\b",
+    r"\binit\s+[06]\b",
+]
+
+
+class TestSemanticMemorySafetyBans:
+    """Safety bans are skill-declared (seeded into SemanticMemory), not a
+    harness constant. validate_script must reject them and the caller-supplied
+    banned_patterns, and pass clean scripts."""
+
+    def test_default_has_no_bans(self):
+        # A skill that declares no safety_bans gets an empty list — the
+        # harness contributes none of its own.
+        sm = SemanticMemory()
+        assert sm.safety_bans == []
+        ok, _ = sm.validate_script("systemctl stop sshd")
+        assert ok  # nothing is banned when the skill declared nothing
+
+    def test_seeded_safety_ban_rejects(self):
+        sm = SemanticMemory(safety_bans=list(_STIG_BANS))
+        ok, reason = sm.validate_script("systemctl stop sshd  # oops")
+        assert not ok
+        assert "banned" in reason.lower()
+
+    def test_clean_script_passes(self):
+        sm = SemanticMemory(safety_bans=list(_STIG_BANS))
+        ok, reason = sm.validate_script("dnf -y install aide && aide --init")
+        assert ok
+        assert reason == "ok"
+
+    def test_caller_banned_patterns_also_apply(self):
+        sm = SemanticMemory(safety_bans=[], banned_patterns=[r"rm\s+-rf\s+/"])
+        ok, _ = sm.validate_script("rm -rf / --no-preserve-root")
+        assert not ok
+
+
+# =============================================================================
+# Property: match_rule_in_response resolves Architect free-text to one rule
+# Failure mode addressed: fragile substring agent-routing (F-03)
+# =============================================================================
+
+
+class TestMatchRuleInResponse:
+    """The router must map Architect prose to exactly one candidate without
+    letting a prefix-substring id or incidental title text mis-route."""
+
+    def _c(self, *ids):
+        return [{"rule_id": i, "title": i.replace("_", " ")} for i in ids]
+
+    def test_exact_id_match(self):
+        cands = self._c("content_rule_ssh_banner", "content_rule_audit_dac")
+        got = match_rule_in_response(cands, "I will fix content_rule_audit_dac now.")
+        assert got is not None and got["rule_id"] == "content_rule_audit_dac"
+
+    def test_prefix_id_does_not_steal_longer_match(self):
+        # The shorter id is a strict substring of the longer one. Architect
+        # names the longer one; the shorter must NOT be selected.
+        cands = self._c(
+            "content_rule_audit_privileged_commands",
+            "content_rule_audit_privileged_commands_sudo",
+        )
+        got = match_rule_in_response(
+            cands, "Select content_rule_audit_privileged_commands_sudo please."
+        )
+        assert got["rule_id"] == "content_rule_audit_privileged_commands_sudo"
+
+    def test_longest_first_independent_of_list_order(self):
+        # Same as above but the shorter id is listed first — result must not
+        # depend on ordering.
+        cands = self._c(
+            "content_rule_audit_privileged_commands",
+            "content_rule_audit_privileged_commands_sudo",
+        )
+        text = "Go with content_rule_audit_privileged_commands_sudo."
+        assert match_rule_in_response(cands, text)["rule_id"].endswith("_sudo")
+
+    def test_boundary_blocks_fragment_match(self):
+        # The response mentions only the longer id; a candidate that is a
+        # strict prefix of it must not match on the fragment.
+        cands = self._c("content_rule_audit_privileged_commands")
+        text = "Working on content_rule_audit_privileged_commands_sudo (not in pool)."
+        # The prefix candidate is followed by '_sudo' in the text → no match.
+        assert match_rule_in_response(cands, text) is None
+
+    def test_no_match_returns_none(self):
+        cands = self._c("content_rule_a", "content_rule_b")
+        assert match_rule_in_response(cands, "I cannot decide.") is None
+
+    def test_empty_inputs_return_none(self):
+        assert match_rule_in_response([], "content_rule_a") is None
+        assert match_rule_in_response(self._c("content_rule_a"), "") is None
+
+    def test_title_fallback_when_no_id(self):
+        cands = [{"rule_id": "r1", "title": "Enable FIPS mode"}]
+        got = match_rule_in_response(cands, "Let us Enable FIPS mode on the host.")
+        assert got is not None and got["rule_id"] == "r1"
+
+    def test_id_match_preferred_over_title(self):
+        cands = [
+            {"rule_id": "content_rule_x", "title": "generic"},
+            {"rule_id": "content_rule_y", "title": "the plan"},
+        ]
+        # 'the plan' (a title) appears, but an explicit id is also present —
+        # id wins.
+        got = match_rule_in_response(cands, "the plan is content_rule_x")
+        assert got["rule_id"] == "content_rule_x"
+
 
 # =============================================================================
 # Property: assemble_prompt output never exceeds the token budget
@@ -432,69 +551,10 @@ class TestRunStateSummary:
                 )
 
 
-# =============================================================================
-# Property: categorize_rule covers known categories
-# =============================================================================
-
-
-class TestCategorizeRule:
-    def test_property_aide_rules_are_integrity_monitoring(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_build_database")
-            == "integrity-monitoring"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_package_aide_installed")
-            == "integrity-monitoring"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_check_audit_tools")
-            == "integrity-monitoring"
-        )
-
-    def test_property_sudo_rules_are_privileged_access(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_sudo_remove_nopasswd")
-            == "privileged-access"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_sudoers_validate_passwd")
-            == "privileged-access"
-        )
-
-    def test_property_unknown_rules_classify_as_other(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_completely_made_up_xyz") == "other"
-        )
-        assert categorize_rule("") == "other"
-
-    def test_property_categorization_is_deterministic(self):
-        rid = "xccdf_org.ssgproject.content_rule_partition_for_var_log_audit"
-        results = [categorize_rule(rid) for _ in range(10)]
-        assert len(set(results)) == 1
-
-    def test_property_partition_rules_classify_as_filesystem(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_partition_for_var_log_audit")
-            == "filesystem"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_mount_option_home_nodev")
-            == "filesystem"
-        )
-
-    def test_property_fips_rules_classify_as_cryptography(self):
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_enable_fips_mode") == "cryptography"
-        )
-        assert (
-            categorize_rule("xccdf_org.ssgproject.content_rule_aide_use_fips_hashes")
-            == "cryptography"
-            or categorize_rule("xccdf_org.ssgproject.content_rule_aide_use_fips_hashes")
-            == "integrity-monitoring"
-        )
-        # Note: "aide" appears first in the check order, so aide_use_fips_hashes
-        # gets "integrity-monitoring". This is documented behavior — order matters.
+# NOTE: rule categorization is a STIG-skill concern, not a harness helper.
+# `categorize_rule` was removed from the harness (H-08/F-06); the skill owns
+# `_categorize_rule` in skills/stig-rhel9/runtime.py, and its tests live in
+# tests/test_stig_categorize.py.
 
 
 # =============================================================================

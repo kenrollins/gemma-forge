@@ -1,12 +1,17 @@
-"""Task graph — DAG-based work item scheduling with dependency awareness.
+"""Task graph — DAG-based work item lifecycle with dependency awareness.
 
 The task graph manages the lifecycle of work items through the Ralph loop.
-It tracks dependencies (declared and discovered), detects conflicts between
-items that touch the same resources, and provides parallel-safe scheduling.
+It tracks dependencies (declared and discovered) and drives state
+transitions as items are marked active/completed/escalated/skipped, with
+cascade-escalation for dependents of a failed prerequisite.
 
 The graph is skill-agnostic — it operates on WorkItem objects from the
 interfaces module. Skills populate it via their WorkQueue; the harness
 manages state transitions and dependency resolution.
+
+Note: the v5 harness runs strictly SERIAL. The earlier parallel-safe
+"ready set" / resource-conflict selection surface has been removed — the
+run loop drives items one at a time via the mark_*/snapshot surface below.
 
 Node states:
   QUEUED     → waiting for dependencies or a free worker slot
@@ -58,16 +63,15 @@ class GraphNode:
 
 
 class TaskGraph:
-    """DAG-based work item scheduler.
+    """DAG-based work item lifecycle manager.
 
-    Manages the lifecycle of work items, tracks dependencies, and
-    provides parallel-safe next-item selection.
+    Manages the lifecycle of work items, tracks dependencies, and drives
+    state transitions. Item selection is the run loop's job (serial in v5);
+    this graph owns state, dependency resolution, and the snapshot surface.
     """
 
     def __init__(self):
         self.nodes: dict[str, GraphNode] = {}
-        # Resource → set of node IDs that touch it
-        self._resource_map: dict[str, set[str]] = defaultdict(set)
         # Post-mortem clustering for discovered dependencies
         self._failure_clusters: dict[str, list[str]] = defaultdict(list)
 
@@ -80,8 +84,6 @@ class TaskGraph:
                 resources=set(item.resources),
             )
             self.nodes[item.id] = node
-            for res in item.resources:
-                self._resource_map[res].add(item.id)
 
         # Resolve initial blocked state
         self._update_blocked_states()
@@ -134,26 +136,6 @@ class TaskGraph:
         if start not in self.nodes:
             return False
         return any(self._has_path(dep, end, visited) for dep in self.nodes[start].depends_on)
-
-    def get_ready_items(self, active_resources: set[str] | None = None) -> list[WorkItem]:
-        """Get work items that are ready to process (QUEUED, no unresolved deps).
-
-        If active_resources is provided, also excludes items that would
-        conflict with currently-active work (optimistic parallelism with
-        conflict detection).
-        """
-        if active_resources is None:
-            active_resources = set()
-
-        ready = []
-        for node in self.nodes.values():
-            if node.state != NodeState.QUEUED:
-                continue
-            # Check resource conflicts with active work
-            if node.resources & active_resources:
-                continue
-            ready.append(node.item)
-        return ready
 
     def mark_active(self, item_id: str) -> None:
         """Mark an item as actively being processed."""
@@ -241,14 +223,6 @@ class TaskGraph:
                     }
                 )
         return suggestions
-
-    def get_active_resources(self) -> set[str]:
-        """Get the set of resources touched by currently-active items."""
-        resources = set()
-        for node in self.nodes.values():
-            if node.state == NodeState.ACTIVE:
-                resources |= node.resources
-        return resources
 
     # -- Snapshot for events/visualization -----------------------------------
 

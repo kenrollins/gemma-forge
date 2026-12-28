@@ -88,6 +88,7 @@ plugins:
 # Exclude private drafts and host-specific documentation from the build
 exclude_docs: |
   drafts/
+  fable-review/
   host-setup.md
   deferred.md
 
@@ -172,6 +173,8 @@ nav:
       - "42 - Straight-Up: the 12B Sees the Same Memory and Still Can't Crack the Hard Rule": journal/journey/42-12b-vs-31b-straight-up.md
       - "43 - Memory Isn't Reasoning: Where the 12B Hits Its Ceiling": journal/journey/43-memory-isnt-reasoning.md
       - 44 - The Month Loop Engineering Got a Name: journal/journey/44-loop-engineering-gets-a-name.md
+      - 45 - A Memory That Only Remembered Failure: journal/journey/45-a-memory-that-only-remembered-failure.md
+      - "46 - A Skill's Name, Baked Into the Engine": journal/journey/46-a-skills-name-baked-into-the-engine.md
   - Futures:
       - Overview: journal/futures/index.md
       - The Harness Is a Training Data Factory: journal/futures/harness-as-training-data-factory.md
@@ -208,6 +211,7 @@ nav:
       - MTP speculative decoding silently breaks naive SSE token counters: journal/gotchas/mtp-streaming-usage.md
       - Five things smokes caught in Phase 3 of the pen-test skill: journal/gotchas/pentest-phase-3-architectural-surprises.md
       - Shared memory DB leaks lessons across skills: journal/gotchas/shared-memory-db.md
+      - Baseline snapshot clock skew breaks dnf/TLS: journal/gotchas/baseline-clock-skew.md
   - Reference:
       - Adding a Skill: adding-a-skill.md
       - ADRs:

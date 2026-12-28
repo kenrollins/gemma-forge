@@ -38,7 +38,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import yaml
 from google.adk.agents.llm_agent import Agent
@@ -237,19 +237,25 @@ class SemanticMemory:
     banned_patterns: list = field(default_factory=list)  # regex patterns to reject
     preferred_approaches: list = field(default_factory=list)
     lessons: list = field(default_factory=list)
-
-    # Always-banned for safety
-    ALWAYS_BANNED: ClassVar[list[str]] = [
-        r"\bsystemctl\s+(stop|disable)\s+sshd",
-        r"\bsystemctl\s+(stop|disable)\s+firewalld",
-        r"\breboot\b",
-        r"\bshutdown\b",
-        r"\binit\s+[06]\b",
-    ]
+    # Skill-declared always-ban regexes (safety). Seeded from the skill
+    # manifest's `safety_bans` at run start (H-08/F-06) so the harness holds
+    # no skill-specific policy. The prior hardcoded ALWAYS_BANNED list
+    # (sshd/firewalld stop, reboot, shutdown, init 0/6) was STIG/Linux-VM
+    # policy living in the skill-agnostic core; it now lives in the STIG and
+    # CVE manifests. Empty when no skill declares any.
+    safety_bans: list = field(default_factory=list)
 
     def validate_script(self, script: str) -> tuple:
-        """Check script against all bans. Returns (ok, reason)."""
-        for pattern in self.ALWAYS_BANNED + self.banned_patterns:
+        """Check a script against all bans. Returns (ok, reason).
+
+        NOTE (H-08): this method currently has NO caller in the harness loop
+        — it is a latent safety gate (pre-existing; not introduced here).
+        Wiring it into the Worker apply path is separate follow-up work (see
+        the handoff queue). It is kept and parameterized so that when it is
+        wired, the ban list is skill-owned rather than hardcoded in the
+        harness.
+        """
+        for pattern in self.safety_bans + self.banned_patterns:
             if re.search(pattern, script, re.IGNORECASE):
                 return False, f"Script contains banned pattern: {pattern}"
         return True, "ok"
@@ -274,54 +280,6 @@ class SemanticMemory:
             for lesson in display:
                 lines.append(f"  • {lesson}")
         return "\n".join(lines) if lines else ""
-
-
-def categorize_rule(rule_id: str) -> str:
-    """Classify a STIG rule into a coarse family for dashboards / analysis.
-
-    DEPRECATED: Kept for backward compatibility with existing test imports.
-    New code should use the skill runtime's categorization.
-    """
-    rid = rule_id.lower()
-    name = rid.split("content_rule_", 1)[-1]
-    if "aide" in rid:
-        return "integrity-monitoring"
-    if any(k in rid for k in ("fips", "crypto", "hash", "cipher", "ssl", "tls")):
-        return "cryptography"
-    # Partition/mount rules check before "audit" substring: rules like
-    # partition_for_var_log_audit are filesystem-shaped even though the
-    # path contains "audit". Audit rules (audit_rules_*, auditd_*) start
-    # with the audit prefix, never with partition_for_ / mount_option_,
-    # so they still fall through to the audit branch below.
-    if name.startswith("partition_for_") or name.startswith("mount_option_"):
-        return "filesystem"
-    if "audit" in rid:
-        return "audit"
-    if "sudo" in rid or "nopasswd" in rid:
-        return "privileged-access"
-    if "partition" in rid or "mount" in rid:
-        return "filesystem"
-    if "selinux" in rid:
-        return "mac"
-    if any(k in rid for k in ("kernel", "sysctl", "grub", "boot")):
-        return "kernel"
-    if any(k in rid for k in ("firewall", "firewalld", "iptables")):
-        return "network-firewall"
-    if "ssh" in rid:
-        return "ssh"
-    if any(k in rid for k in ("password", "pam", "faillock")):
-        return "authentication"
-    if any(k in rid for k in ("banner", "motd", "issue")):
-        return "banner"
-    if any(k in rid for k in ("package", "rpm", "dnf", "gpg")):
-        return "package-management"
-    if any(k in rid for k in ("log", "rsyslog", "journald")):
-        return "logging"
-    if "service" in rid or "systemd" in rid:
-        return "service-config"
-    if any(k in rid for k in ("user", "account", "umask")):
-        return "user-account"
-    return "other"
 
 
 def reflection_first_sentence(text: str) -> str:
@@ -530,6 +488,55 @@ def detect_plateau(recent_reflections: list, window: int = 3, min_shared: int = 
     for k in keyword_sets[1:]:
         intersection &= k
     return len(intersection) >= min_shared
+
+
+def match_rule_in_response(candidates: list[dict], response: str) -> dict | None:
+    """Identify which candidate work item the Architect named in free text.
+
+    The Architect replies in prose; the harness must map that back to exactly
+    one candidate. Two properties matter and the naive ``rule_id in response``
+    substring test violates both:
+
+    1. **Boundary safety.** Work-item ids have prefix relationships (a STIG
+       rule id can be a strict substring of a longer one). A bare ``in`` test
+       matches the shorter id even when the Architect named the longer one.
+       We require the character following the match to not continue the
+       identifier (``[\\w-]``), and we try the **longest** ids first so the
+       most specific id wins when several match. (A trailing ``.`` is treated
+       as a boundary, not part of the id — work-item ids carry dots only in
+       their fixed prefix, e.g. ``xccdf_org.ssgproject.content_rule_*``, and
+       never end on one, so a sentence-final period still matches.)
+    2. **Determinism over list order.** The naive loop returned the first
+       list-order match; longest-first makes the result independent of pool
+       ordering.
+
+    Returns the matched candidate dict, or ``None`` if nothing matched (the
+    caller decides the fallback — historically ``candidate_pool[0]``). A
+    full-phrase title match is used only as a fallback after id matching,
+    since titles are short and can appear incidentally in prose.
+
+    Pure function (no I/O) so it is exhaustively unit-testable — see
+    tests/test_harness_helpers.py::TestMatchRuleInResponse.
+    """
+    if not response or not candidates:
+        return None
+    # Longest rule_id first: when ids share a prefix, the most specific match
+    # wins regardless of candidate list order.
+    for rule in sorted(candidates, key=lambda r: len(r.get("rule_id", "")), reverse=True):
+        rid = rule.get("rule_id", "")
+        if not rid:
+            continue
+        # Right-boundary check: the id must not be immediately followed by a
+        # character that would make it a fragment of a longer identifier.
+        if re.search(re.escape(rid) + r"(?![\w-])", response):
+            return rule
+    # Title fallback — require the full title to appear as a phrase.
+    low = response.lower()
+    for rule in candidates:
+        title = (rule.get("title") or "").lower().strip()
+        if title and title in low:
+            return rule
+    return None
 
 
 @dataclass
@@ -942,6 +949,13 @@ async def run_ralph(
     work_prompt = skill.get_prompt("worker") if skill else WORKER_INSTRUCTION
     ref_prompt = skill.get_prompt("reflector") if skill else REFLECTOR_INSTRUCTION
 
+    # Skill-agnostic work-item noun for harness-authored prompt framing.
+    # The manifest already declares this (UIConfig.work_item — "STIG rule",
+    # "CVE", "certificate"…); the harness must not hardcode "STIG rule" into
+    # the Worker's user message or every non-STIG skill gets wrong-domain
+    # framing injected under its skill-correct system prompt. (F-01)
+    work_noun = skill.manifest.ui.work_item if skill else "work item"
+
     # Wire agents to skill-provided tools via the interfaces
     scan_tool = runtime.get_scan_tool()
     agent_tools = runtime.executor.get_agent_tools()
@@ -1087,6 +1101,11 @@ async def run_ralph(
     logger.info("")
 
     state = RunState()
+    # Seed skill-declared safety bans (H-08/F-06). The harness holds no
+    # skill-specific safety policy; each skill's manifest declares its own
+    # `safety_bans` regexes (STIG/CVE ship the sshd/firewalld/reboot list).
+    if skill:
+        state.semantic.safety_bans = list(skill.manifest.safety_bans)
 
     # Emit skill manifest for the UI
     if skill:
@@ -1405,38 +1424,43 @@ async def run_ralph(
         )
         arch_resp = await _run_agent_turn(architect, session_service, arch_msg, run_log)
 
-        # Check for SKIP
+        # Check for SKIP. Match against the visible pool (not the full
+        # failing list) so a SKIP can't silently retire an
+        # ordering-deferred rule the Architect was never shown. Boundary-
+        # aware match avoids skipping the wrong rule on a prefix collision.
         if "SKIP:" in arch_resp.upper():
-            for rule in state.failing_rules:
-                if rule["rule_id"] in arch_resp:
-                    logger.info(">>> SKIPPED: %s <<<", rule["rule_id"])
-                    state.skipped.append(
-                        {**rule, "reason": arch_resp[:150], "iteration": outer_iter}
-                    )
-                    state.failing_rules = [
-                        r for r in state.failing_rules if r["rule_id"] != rule["rule_id"]
-                    ]
-                    graph.mark_skipped(rule["rule_id"])
-                    run_log.log(
-                        "skip", "architect", {"rule_id": rule["rule_id"], "reason": arch_resp[:150]}
-                    )
-                    break
+            rule = match_rule_in_response(candidate_pool, arch_resp)
+            if rule is not None:
+                logger.info(">>> SKIPPED: %s <<<", rule["rule_id"])
+                state.skipped.append({**rule, "reason": arch_resp[:150], "iteration": outer_iter})
+                state.failing_rules = [
+                    r for r in state.failing_rules if r["rule_id"] != rule["rule_id"]
+                ]
+                graph.mark_skipped(rule["rule_id"])
+                run_log.log(
+                    "skip", "architect", {"rule_id": rule["rule_id"], "reason": arch_resp[:150]}
+                )
             continue
 
         # Identify selected rule — match against the visible pool only.
-        # If the Architect hallucinates a deferred rule_id (uncommon),
-        # fall back to the first visible rule rather than silently
-        # running a deferred rule.
-        selected = None
-        for rule in candidate_pool:
-            if rule["rule_id"] in arch_resp or rule["title"].lower() in arch_resp.lower():
-                selected = rule
-                break
-        if not selected:
+        # Boundary-aware, longest-id-first matching (F-03): a rule whose id
+        # is a substring of another no longer steals the selection, and the
+        # result is independent of candidate_pool ordering. If the Architect
+        # hallucinates a deferred/unknown rule_id, fall back to the first
+        # visible rule rather than silently running a deferred rule.
+        selected = match_rule_in_response(candidate_pool, arch_resp)
+        if selected is None:
             selected = candidate_pool[0]
 
         state.current_rule = selected
-        rule_category = selected.get("category", categorize_rule(selected["rule_id"]))
+        # Every ``selected`` dict is built with a ``category`` key from the
+        # WorkItem (scan loop above), so this is always the skill-provided
+        # category. The prior ``categorize_rule(...)`` default was a STIG-
+        # specific fallback that (a) never fired — the key is always present —
+        # yet (b) still executed on every iteration because Python evaluates
+        # default arguments eagerly. Use the key directly; the deprecated
+        # STIG categorizer no longer runs from the harness. (F-06)
+        rule_category = selected.get("category") or "uncategorized"
         work_item: WorkItem = selected.get(
             "_item",
             WorkItem(id=selected["rule_id"], title=selected["title"], category=rule_category),
@@ -1514,7 +1538,6 @@ async def run_ralph(
             )
 
             attempt_phase_timing: dict = {}
-            time.time()
 
             # Worker prompt — assembled under token budget.
             # Full context budget: 16K max_model_len
@@ -1537,7 +1560,7 @@ async def run_ralph(
                 (
                     0,
                     "rule_identity",
-                    f"Fix this STIG rule:\n  Rule: {selected['rule_id']}\n  Title: {selected['title']}",
+                    f"Fix this {work_noun}:\n  Rule: {selected['rule_id']}\n  Title: {selected['title']}",
                 )
             )
 
@@ -1832,6 +1855,10 @@ async def run_ralph(
                         "iteration": outer_iter,
                         "deferred_reason": eval_result_obj.failure_mode.value,
                         "eval_summary": eval_result_obj.summary[:300],
+                        # Preserve the apply-phase wall time so the post-loop
+                        # promotion (deferred → completed/escalated) doesn't
+                        # overwrite work_items.wall_time_s with 0. See H-02/F-14.
+                        "wall_time_s": round(time.time() - rule_start_wall, 1),
                         "_item": work_item,
                     }
                 )
@@ -1882,6 +1909,26 @@ async def run_ralph(
                 # SUCCESS
                 logger.info("  >>> RULE REMEDIATED: %s <<<", selected["rule_id"])
                 approaches_tried.append(work_resp[:200])
+                # Record the winning attempt in episodic memory so it is
+                # persisted alongside the failures (H-03/F-04). Before this,
+                # episodic.attempts held ONLY failure entries, so the winning
+                # approach never reached the attempts table: a rule solved in
+                # run N showed the Worker only its failure trail in run N+1,
+                # and the "[PASSED]" cross-run-history branch never executed.
+                # eval_passed=True flags it so the persistence loop writes it
+                # as a passed row (and its retrievals get backfilled).
+                # Appending before the V1 success-lesson block below also
+                # means that block now saves the *success* lesson rather than
+                # the last failure's (incidentally correct; see F-09).
+                episodic.attempts.append(
+                    {
+                        "approach": work_resp[:200],
+                        "result": eval_result["summary"],
+                        "reflection": "",
+                        "lesson": f"succeeded with: {work_resp[:120]}",
+                        "eval_passed": True,
+                    }
+                )
                 state.remediated.append(
                     {
                         "rule_id": selected["rule_id"],
@@ -2449,6 +2496,21 @@ async def run_ralph(
                     "  Time budget too low for another attempt (%ds left) — skipping reflection.",
                     int(time_left),
                 )
+                # Still record this failed attempt so it is persisted (H-03/
+                # F-04). The episodic append lived only inside the reflection
+                # block above, so the FINAL failed attempt of a time-budget-
+                # escalated rule was silently dropped — losing the very
+                # attempt that exhausted the budget. No reflection here (no
+                # time), just the approach + result.
+                episodic.attempts.append(
+                    {
+                        "approach": work_resp[:200],
+                        "result": eval_result["summary"],
+                        "reflection": "",
+                        "lesson": "",
+                        "eval_passed": False,
+                    }
+                )
 
         # --- Rule complete (success or escalation) ---
         rule_wall_time = time.time() - rule_start_wall
@@ -2516,7 +2578,11 @@ async def run_ralph(
                 selected["rule_id"],
                 attempt_num,
                 att.get("approach", "")[:500],
-                False,  # individual attempts within a rule are always pre-resolution
+                # Persist the real per-attempt outcome (H-03/F-04). Only the
+                # success branch appends an entry with eval_passed=True; every
+                # failure (and every deferred item's intermediate attempts,
+                # which are genuinely pre-resolution) defaults to False.
+                att.get("eval_passed", False),
                 att.get("result", ""),
                 att.get("reflection", "")[:500],
                 att.get("lesson", "")[:200],
@@ -2652,6 +2718,17 @@ async def run_ralph(
                     },
                 )
                 for pv in items:
+                    # Promote work_items deferred → escalated (H-02/F-14) so a
+                    # resolution that raised doesn't freeze the row at "deferred".
+                    mem_store.save_item_outcome(
+                        mem_run_id,
+                        pv["rule_id"],
+                        pv["title"],
+                        pv["category"],
+                        "escalated",
+                        pv["attempt"],
+                        pv.get("wall_time_s", 0.0),
+                    )
                     state.escalated.append(
                         {
                             **pv,
@@ -2697,6 +2774,24 @@ async def run_ralph(
                     },
                 )
 
+                # Promote the work_items row from "deferred" to its resolved
+                # outcome (H-02/F-14). The deferred branch wrote outcome=
+                # "deferred"; without this update it stays "deferred" forever,
+                # so get_category_stats and the dream pass (which count only
+                # completed/escalated) never see the item — the deferrable
+                # skill's primary outcome path produces zero cross-run
+                # learning. The ON CONFLICT (run_id, item_id) upsert in
+                # save_item_outcome updates the existing row in place.
+                mem_store.save_item_outcome(
+                    mem_run_id,
+                    pv["rule_id"],
+                    pv["title"],
+                    pv["category"],
+                    "completed" if outcome.passed else "escalated",
+                    pv["attempt"],
+                    pv.get("wall_time_s", 0.0),
+                )
+
                 if outcome.passed:
                     logger.info(
                         "  >>> DEFERRED-VERIFIED: %s (%s) <<<", outcome.rule_id, outcome.reason
@@ -2731,6 +2826,18 @@ async def run_ralph(
                     logger.warning(
                         "resolve_deferred returned no outcome for %s — escalating",
                         pv["rule_id"],
+                    )
+                    # Promote work_items deferred → escalated (H-02/F-14): a
+                    # skill that silently dropped an item must not leave its
+                    # row frozen at "deferred".
+                    mem_store.save_item_outcome(
+                        mem_run_id,
+                        pv["rule_id"],
+                        pv["title"],
+                        pv["category"],
+                        "escalated",
+                        pv["attempt"],
+                        pv.get("wall_time_s", 0.0),
                     )
                     state.escalated.append(
                         {

@@ -145,6 +145,12 @@ class SkillManifest(BaseModel):
     # Validators run after each fix
     validators: list[ValidatorConfig] = []
 
+    # Skill-declared safety bans — regex patterns the harness rejects in any
+    # generated script for this skill. The harness holds no skill-specific
+    # safety policy (H-08/F-06): each skill declares its own. Empty by
+    # default (a skill with no dangerous operations needs none).
+    safety_bans: list[str] = []
+
     # Optional STIG-specific config
     stig: StigConfig | None = None
 

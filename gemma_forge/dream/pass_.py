@@ -40,10 +40,22 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-import psycopg
 from neo4j import AsyncGraphDatabase
 
+from gemma_forge.harness.db import _load_dotenv_once, get_pool
+
 logger = logging.getLogger(__name__)
+
+
+def _schema_of(skill: str) -> str:
+    """Normalize a skill / skill-dir name to its Postgres schema name.
+
+    Callers pass either the short schema (``stig``) or the full skill dir
+    (``stig-rhel9``); the DB role + schema always use the short form. Mirrors
+    ``memory.eviction._skill_to_schema`` — kept local to avoid a cross-module
+    private import.
+    """
+    return skill.split("-", 1)[0]
 
 
 @dataclass
@@ -102,31 +114,14 @@ class DreamResult:
     category_credits: list[CategoryCredit]
 
 
-def _load_env(repo_root: Path) -> None:
-    env_path = repo_root / ".env"
-    if not env_path.is_file():
-        return
-    for raw in env_path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip())
-
-
-def _pg_conninfo(role: str) -> str:
-    pw_var = f"PG_{role.upper()}_PASSWORD"
-    pw = os.environ.get(pw_var)
-    if not pw:
-        raise RuntimeError(f"dream pass: {pw_var} missing from environment")
-    host = os.environ.get("PG_HOST", "127.0.0.1")
-    port = os.environ.get("PG_PORT", "5432")
-    db = os.environ.get("PG_DATABASE", "gemma_forge")
-    return f"host={host} port={port} dbname={db} user={role} password={pw}"
-
-
-def compute_category_credits(run_id: str) -> list[CategoryCredit]:
+def compute_category_credits(run_id: str, skill: str = "stig") -> list[CategoryCredit]:
     """Pull per-category outcome counts for a specific run from Postgres.
+
+    Reads from the ``skill``'s schema via the pooled per-skill role (whose
+    ``search_path`` is pinned at bootstrap) — NOT a hardcoded ``stig`` schema.
+    Before H-01/F-12 this hardcoded ``SET search_path TO stig`` and used
+    ``forge_admin``, so every non-STIG run credit-assigned against the wrong
+    schema.
 
     DEF-03: when DEF-27 tip-follow data is available for this run's
     retrievals, also compute the follow-aware category signal — the
@@ -136,8 +131,8 @@ def compute_category_credits(run_id: str) -> list[CategoryCredit]:
     reflects "wins earned via followed advice" rather than raw
     pass/fail counts.
     """
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute("SET search_path TO stig")
+    pool = get_pool(f"forge_{_schema_of(skill)}")
+    with pool.connection() as conn:
         rows = conn.execute(
             """
             SELECT
@@ -249,15 +244,18 @@ async def update_neo4j_confidence(
 def rebuild_lessons_projection(
     credits: dict[str, CategoryCredit],
     environment_tag: str,
+    skill: str = "stig",
 ) -> int:
-    """Update stig.lessons_current with confidence scores.
+    """Update ``<skill>.lessons_current`` with confidence scores.
 
     Reads the current lesson rows, applies the category-level credit
     signal to each lesson's confidence column, and sets the
-    environment_tag. Returns the number of rows updated.
+    environment_tag. Returns the number of rows updated. Operates on the
+    ``skill``'s schema via the pooled per-skill role (H-01/F-12) — was
+    hardcoded to ``stig`` under ``forge_admin``.
     """
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute("SET search_path TO stig")
+    pool = get_pool(f"forge_{_schema_of(skill)}")
+    with pool.connection() as conn:
         updated = 0
         for cat, cc in credits.items():
             if cc.total == 0:
@@ -384,9 +382,16 @@ def _load_judge_prompt(repo_root: Path, skill: str) -> tuple[str, str] | None:
     section in markdown — we extract both. Returns None if the file
     doesn't exist (then this skill skips LLM judging gracefully).
     """
-    skill_dir_map = {"stig": "stig-rhel9", "cve": "cve-response"}
-    skill_dir = skill_dir_map.get(skill, skill)
-    path = repo_root / "skills" / skill_dir / "prompts" / "tip_follow_judge.md"
+    # Resolve schema → skill dir via each manifest's declared schema, not a
+    # hardcoded map (H-01/F-12). Mirrors ralph.py's eviction path.
+    from gemma_forge.skills.loader import find_skill_dir_by_schema
+
+    skill_dir_path = find_skill_dir_by_schema(
+        _schema_of(skill), skills_dir=str(repo_root / "skills")
+    )
+    if skill_dir_path is None:
+        skill_dir_path = repo_root / "skills" / skill
+    path = skill_dir_path / "prompts" / "tip_follow_judge.md"
     if not path.exists():
         return None
     text = path.read_text(encoding="utf-8")
@@ -450,19 +455,20 @@ async def _judge_one(
     return m.group(1).lower() == "true"
 
 
-def _resolve_jsonl_path(run_id: str, repo_root: Path) -> Path | None:
+def _resolve_jsonl_path(run_id: str, repo_root: Path, skill: str = "stig") -> Path | None:
     """Locate the JSONL run log for ``run_id``.
 
     Postgres ``runs`` has the started_at; ``runs/`` on disk holds files
     named ``run-YYYYMMDD-HHMMSS.jsonl``. We match by timestamp because
     the on-disk filename uses the harness start time (sub-second), not
-    the run_id (a separate UUID-like).
+    the run_id (a separate UUID-like). Reads the ``skill``'s schema via
+    the pooled per-skill role (H-01/F-12).
     """
     runs_dir = repo_root / "runs"
     if not runs_dir.is_dir():
         return None
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute("SET search_path TO stig")
+    pool = get_pool(f"forge_{_schema_of(skill)}")
+    with pool.connection() as conn:
         row = conn.execute(
             "SELECT started_at FROM runs WHERE id = %s",
             (run_id,),
@@ -540,18 +546,26 @@ def _parse_run_for_tip_followscoring(jsonl_path: Path) -> dict[tuple[str, int, i
 def _fetch_unscored_retrievals(skill: str, run_id: str) -> list[dict]:
     """Fetch retrievals from this run that still need tip_followed scoring.
 
-    Returns rows with (id, tip_id, rule_id, tip_text, retrieved_at). The
-    Worker's fix_script comes from JSONL parsing — see
-    ``_parse_run_for_tip_followscoring`` — because attempts.approach is
-    a 500-char-truncated narrative, not the actual script the Worker ran.
+    Returns rows with (id, tip_id, rule_id, tip_text, retrieved_at,
+    attempt_id, attempt_num). The Worker's fix_script comes from JSONL
+    parsing — see ``_parse_run_for_tip_followscoring`` — because
+    attempts.approach is a 500-char-truncated narrative, not the actual
+    script the Worker ran.
+
+    ``attempt_id`` is the FK into ``attempts`` (DEF-27+; NULL on legacy
+    runs). We LEFT JOIN ``attempts`` to carry the exact ``attempt_num`` so
+    ``_attach_fix_scripts`` can attribute each retrieval to the precise
+    attempt instead of inferring it positionally.
     """
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute(f"SET search_path TO {skill}")
+    pool = get_pool(f"forge_{_schema_of(skill)}")
+    with pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT tr.id, tr.tip_id, tr.rule_id, t.text, tr.retrieved_at
+            SELECT tr.id, tr.tip_id, tr.rule_id, t.text, tr.retrieved_at,
+                   tr.attempt_id, a.attempt_num
             FROM tip_retrievals tr
             JOIN tips t ON t.id = tr.tip_id
+            LEFT JOIN attempts a ON a.id = tr.attempt_id
             WHERE tr.run_id = %s
               AND tr.tip_followed_computed_at IS NULL
               AND tr.outcome_value IS NOT NULL
@@ -561,7 +575,15 @@ def _fetch_unscored_retrievals(skill: str, run_id: str) -> list[dict]:
             (run_id,),
         ).fetchall()
     return [
-        {"id": r[0], "tip_id": r[1], "rule_id": r[2], "tip_text": r[3], "retrieved_at": r[4]}
+        {
+            "id": r[0],
+            "tip_id": r[1],
+            "rule_id": r[2],
+            "tip_text": r[3],
+            "retrieved_at": r[4],
+            "attempt_id": r[5],
+            "attempt_num": r[6],
+        }
         for r in rows
     ]
 
@@ -572,24 +594,30 @@ def _attach_fix_scripts(
 ) -> list[dict]:
     """For each retrieval, pick the fix_script for (rule_id, attempt_num, tip_id).
 
-    Without ``tip_retrievals.attempt_id`` (NULL on pre-DEF-27 runs), we
-    use retrieved_at ordering within a rule to infer attempt_num: the
-    first 5 retrievals for a rule belong to attempt 1, the next 5 to
-    attempt 2, etc. New runs (with attempt_id populated) can swap this
-    out for a clean DB lookup — see TODO marker in the code.
+    When ``tip_retrievals.attempt_id`` is populated (DEF-27 and later runs),
+    each retrieval carries the joined ``attempts.attempt_num`` and is
+    attributed to the EXACT attempt — correct even when a Worker prompt
+    carried a number of tips other than ``K``. Only pre-DEF-27 legacy rows
+    (attempt_id NULL, so attempt_num is None) fall back to inferring
+    attempt_num from retrieved_at ordering within a rule: the first ``K``
+    retrievals belong to attempt 1, the next ``K`` to attempt 2, etc.
     """
-    # Group retrievals by rule, ordered by retrieved_at. Assume k=5 per
-    # attempt (RetrievedTip.rank goes 1..5 per assemble_tips_for_rule).
+    # Group retrievals by rule, ordered by retrieved_at. The positional
+    # fallback assumes k=5 per attempt (RetrievedTip.rank goes 1..5 per
+    # assemble_tips_for_rule) — used only for NULL-attempt_id legacy rows.
     by_rule: dict[str, list[dict]] = {}
     for r in retrievals:
         by_rule.setdefault(r["rule_id"], []).append(r)
-    K = 5  # default top-k retrievals per Worker prompt
+    K = 5  # default top-k retrievals per Worker prompt (legacy fallback only)
     out: list[dict] = []
     for rid, rows in by_rule.items():
         rows.sort(key=lambda x: x["retrieved_at"])
         for idx, row in enumerate(rows):
-            inferred_attempt = (idx // K) + 1
-            key = (rid, inferred_attempt, row["tip_id"])
+            attempt_num = row.get("attempt_num")
+            if attempt_num is None:
+                # Pre-DEF-27 legacy row: infer attempt from retrieved_at order.
+                attempt_num = (idx // K) + 1
+            key = (rid, attempt_num, row["tip_id"])
             row["fix_script"] = script_map.get(key)
             out.append(row)
     return out
@@ -606,8 +634,8 @@ def _write_followed_back(
     """
     if not updates:
         return 0
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute(f"SET search_path TO {skill}")
+    pool = get_pool(f"forge_{_schema_of(skill)}")
+    with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.executemany(
                 """
@@ -644,7 +672,7 @@ async def score_tip_follow_for_run(
     # Locate JSONL — caller may pass it explicitly (ralph.py knows
     # its log path), or we resolve via run.started_at.
     if jsonl_path is None:
-        jsonl_path = _resolve_jsonl_path(run_id, repo_root)
+        jsonl_path = _resolve_jsonl_path(run_id, repo_root, skill)
     if jsonl_path is None or not jsonl_path.exists():
         logger.warning(
             "tip-follow scoring: no JSONL found for run_id=%s; skipping (no fix_scripts to compare)",
@@ -774,16 +802,20 @@ async def run_dream_pass(
     """
     if repo_root is None:
         repo_root = Path(__file__).resolve().parents[2]
-    _load_env(repo_root)
+    # Populate os.environ from the repo-root .env (PG_* and NEO4J_* creds).
+    # Uses db.py's loader so there's a single dotenv path (H-01/F-13).
+    _load_dotenv_once()
 
     if environment_tag is None:
         environment_tag = f"baseline-{dt.datetime.now(dt.UTC).strftime('%Y%m%d')}"
 
+    schema = _schema_of(skill)
+    pool = get_pool(f"forge_{schema}")
+
     # Idempotency guard (migration 0005). Skip if already dreamed
     # unless explicitly forced. Returns None so the caller can log
     # "already dreamed, skipping" rather than treating it as an error.
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute("SET search_path TO stig")
+    with pool.connection() as conn:
         row = conn.execute(
             "SELECT dreamed_at FROM runs WHERE id = %s",
             (run_id,),
@@ -801,7 +833,7 @@ async def run_dream_pass(
     )
 
     # Step 1: compute per-category credit from run outcomes
-    credits = compute_category_credits(run_id)
+    credits = compute_category_credits(run_id, skill)
     credits_dict = {cc.category: cc for cc in credits}
     logger.info("dream pass: %d categories with outcomes", len(credits))
 
@@ -810,8 +842,7 @@ async def run_dream_pass(
             "dream pass: no work_items found for run_id=%s — was this run migrated?", run_id
         )
         # Fall back: try the most recent run with outcomes
-        with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-            conn.execute("SET search_path TO stig")
+        with pool.connection() as conn:
             row = conn.execute(
                 """
                 SELECT DISTINCT run_id FROM work_items
@@ -822,7 +853,7 @@ async def run_dream_pass(
         if row:
             logger.info("dream pass: falling back to most recent run with outcomes: %s", row[0])
             run_id = row[0]
-            credits = compute_category_credits(run_id)
+            credits = compute_category_credits(run_id, skill)
             credits_dict = {cc.category: cc for cc in credits}
 
     for cc in credits:
@@ -839,7 +870,7 @@ async def run_dream_pass(
     logger.info("dream pass: %d Neo4j Lesson nodes updated", neo4j_updated)
 
     # Step 3: update Postgres projection
-    pg_updated = rebuild_lessons_projection(credits_dict, environment_tag)
+    pg_updated = rebuild_lessons_projection(credits_dict, environment_tag, skill)
     logger.info("dream pass: %d Postgres lessons_current rows updated", pg_updated)
 
     # Step 3.5 (DEF-27): per-retrieval causal attribution. For each
@@ -885,8 +916,7 @@ async def run_dream_pass(
     # Step 6: mark the run as dreamed so the idempotency guard above
     # fires on any subsequent call. Last — if any prior step failed
     # we want the run eligible for a retry rather than stuck.
-    with psycopg.connect(_pg_conninfo("forge_admin")) as conn:
-        conn.execute("SET search_path TO stig")
+    with pool.connection() as conn:
         conn.execute(
             "UPDATE runs SET dreamed_at = now() WHERE id = %s",
             (run_id,),

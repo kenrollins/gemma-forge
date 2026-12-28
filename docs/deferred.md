@@ -947,7 +947,17 @@ promoted out of this file into active work.
   changes vs training data — read `node_modules/next/dist/docs/`
   before touching component code.
 
-### DEF-22 — Two harness entry points with diverging observability
+### DEF-22 — Two harness entry points with diverging observability — RESOLVED 2026-07-07
+
+- **RESOLUTION (2026-07-07, Fable review)**: `loop.py` deleted and
+  `AUDITOR_INSTRUCTION` removed from `agents.py`. Confirmed dead by
+  `git grep` (no importer of `harness.loop`; `AUDITOR_INSTRUCTION`
+  referenced only inside `loop.py`) with tests untouched. `ralph.py` is
+  now the sole harness path, dissolving the "which one is the harness?"
+  ambiguity. Warrants a one-paragraph ADR ("ralph.py is the single
+  harness; the legacy Auditor-based loop is retired") — see
+  `docs/fable-review/02-architecture-assessment.md`. Original entry
+  retained below for provenance.
 
 - **What**: `gemma_forge/harness/ralph.py` is the active entry point
   (`forge run` invokes it; routes every LLM call through

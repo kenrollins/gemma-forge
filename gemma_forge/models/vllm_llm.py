@@ -24,10 +24,13 @@ The adapter handles:
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator
-from typing import Any
+from types import UnionType
+from typing import Any, Union, get_args, get_origin
 
 import httpx
 from google.adk.models.base_llm import BaseLlm
@@ -44,6 +47,129 @@ def _nullcontext():
 
 
 logger = logging.getLogger(__name__)
+
+
+# -- Tool schema generation ---------------------------------------------------
+#
+# ADK wraps skill functions (e.g. apply_fix, propose_exploit) as FunctionTools
+# and hands them to us via LlmRequest.tools_dict. We turn each into an OpenAI
+# function definition. ADK's own FunctionTool._get_declaration() and pydantic's
+# TypeAdapter both exist here, but both DROP the per-parameter Args: docstring
+# text the model relies on (and ADK raises on `X | None` signatures, pydantic
+# adds `title`/`anyOf` that would change our existing schemas). So we parse the
+# signature + docstring ourselves — robustly.
+
+# Scalar Python types -> JSON-schema "type" strings.
+_SCALAR_TYPE_MAP: dict[Any, str] = {
+    str: "string",
+    int: "integer",
+    float: "number",
+    bool: "boolean",
+    list: "array",
+    dict: "object",
+}
+
+# Recognized Google-style docstring "Args" block headers.
+_DOCSTRING_ARG_HEADERS = ("args:", "arguments:", "parameters:")
+
+# A single "name: description" (or "name (type): description") Args entry.
+_ARG_ENTRY_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:\s*(?P<desc>.*)$")
+
+
+def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
+    """Map a Python type annotation to a JSON-schema fragment.
+
+    Handles scalars via ``_SCALAR_TYPE_MAP``, ``list[...]`` / ``List[...]``
+    (and other sequences) as ``{"type": "array", "items": ...}``, and
+    unwraps ``Optional[X]`` / ``X | None`` to ``X``. Anything unrecognized
+    falls back to ``"string"`` — the safe default the model can coerce.
+    """
+    if annotation is inspect.Parameter.empty or annotation is None:
+        return {"type": "string"}
+
+    origin = get_origin(annotation)
+
+    # Optional[X] / Union[...] / X | None -> unwrap, dropping NoneType.
+    if origin is Union or origin is UnionType:
+        non_none = [a for a in get_args(annotation) if a is not type(None)]
+        if non_none:
+            # For a genuine multi-type union we describe the first member and
+            # stay permissive rather than emitting an unsupported shape.
+            return _annotation_to_schema(non_none[0])
+        return {"type": "string"}
+
+    # Sequence generics -> array, with item type when it is known.
+    if origin in (list, tuple, set, frozenset):
+        schema: dict[str, Any] = {"type": "array"}
+        item = next((a for a in get_args(annotation) if a is not Ellipsis), None)
+        if item is not None:
+            schema["items"] = _annotation_to_schema(item)
+        return schema
+
+    # Mapping generics -> object.
+    if origin is dict:
+        return {"type": "object"}
+
+    # Bare `list`/`dict` (unsubscripted) and scalar types.
+    return {"type": _SCALAR_TYPE_MAP.get(annotation, "string")}
+
+
+def _parse_arg_descriptions(doc: str) -> dict[str, str]:
+    """Extract per-parameter descriptions from a Google-style docstring.
+
+    ONLY the ``Args:`` / ``Arguments:`` / ``Parameters:`` block is scanned,
+    so prose elsewhere in the docstring (e.g. a stray ``note: ...`` line)
+    can never leak into a parameter description. Continuation lines indented
+    under an entry are joined into that entry's description.
+    """
+    if not doc:
+        return {}
+
+    lines = doc.splitlines()
+
+    # Locate the Args block header (and remember its indentation).
+    start: int | None = None
+    header_indent = 0
+    for i, line in enumerate(lines):
+        if line.strip().lower() in _DOCSTRING_ARG_HEADERS:
+            start = i + 1
+            header_indent = len(line) - len(line.lstrip())
+            break
+    if start is None:
+        return {}
+
+    # The block runs until the next section header — i.e. a non-blank line
+    # that dedents back to (or past) the "Args:" header's own indentation.
+    # Comparing against the header indent works whether or not the docstring
+    # has been dedented by inspect.getdoc().
+    block: list[str] = []
+    for line in lines[start:]:
+        if line.strip() and (len(line) - len(line.lstrip())) <= header_indent:
+            break
+        block.append(line)
+    while block and not block[-1].strip():
+        block.pop()
+    if not any(line.strip() for line in block):
+        return {}
+
+    entry_indent = min(len(line) - len(line.lstrip()) for line in block if line.strip())
+
+    descriptions: dict[str, str] = {}
+    current: str | None = None
+    for line in block:
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        match = _ARG_ENTRY_RE.match(stripped) if indent <= entry_indent else None
+        if match:
+            current = match.group("name")
+            descriptions[current] = match.group("desc").strip()
+        elif current is not None:
+            # Continuation line of the current entry's description.
+            descriptions[current] = f"{descriptions[current]} {stripped}".strip()
+
+    return {name: desc for name, desc in descriptions.items() if desc}
 
 
 # vLLM MTP per-call instrumentation. The metrics endpoint exposes cumulative
@@ -199,17 +325,6 @@ class VllmLlm(BaseLlm):
         if not tools_dict:
             return None
 
-        import inspect
-
-        TYPE_MAP = {
-            str: "string",
-            int: "integer",
-            float: "number",
-            bool: "boolean",
-            list: "array",
-            dict: "object",
-        }
-
         functions = []
         for name, tool in tools_dict.items():
             try:
@@ -221,34 +336,21 @@ class VllmLlm(BaseLlm):
                 if func is None:
                     func = getattr(tool, "_func", None)
 
-                properties = {}
-                required = []
+                properties: dict[str, Any] = {}
+                required: list[str] = []
 
                 if func:
                     sig = inspect.signature(func)
-                    # Parse docstring for param descriptions
-                    doc = inspect.getdoc(func) or ""
-                    param_docs = {}
-                    for line in doc.split("\n"):
-                        line = line.strip()
-                        if line.startswith(":param ") or line.startswith("Args:"):
-                            continue
-                        # Match "param_name: description" or "param_name (type): description"
-                        if ":" in line and not line.startswith("Returns"):
-                            parts = line.split(":", 1)
-                            pname = parts[0].strip().lstrip("-").strip()
-                            pdesc = parts[1].strip() if len(parts) > 1 else ""
-                            if pname and pdesc:
-                                param_docs[pname] = pdesc
+                    # Per-param descriptions come ONLY from the Args: block, so
+                    # unrelated prose colons elsewhere can't leak in.
+                    param_docs = _parse_arg_descriptions(inspect.getdoc(func) or "")
 
                     for pname, param in sig.parameters.items():
                         if pname in ("self", "cls", "return"):
                             continue
-                        ptype = TYPE_MAP.get(param.annotation, "string")
-                        properties[pname] = {
-                            "type": ptype,
-                            "description": param_docs.get(pname, ""),
-                        }
+                        prop = _annotation_to_schema(param.annotation)
+                        prop["description"] = param_docs.get(pname, "")
+                        properties[pname] = prop
                         if param.default is inspect.Parameter.empty:
                             required.append(pname)
 

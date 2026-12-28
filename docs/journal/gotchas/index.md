@@ -25,6 +25,10 @@ Target VM, libvirt, hardware, hypervisor.
 - [**Libvirt provider v0.9 API migration**](libvirt-provider-v09-migration.md)
   — every resource attribute changed from v0.7/0.8; use
   `tofu providers schema -json`, not old examples.
+- [**Baseline snapshot clock skew**](baseline-clock-skew.md) — an internal
+  memory snapshot resumes with a frozen clock; weeks later the stale time makes
+  TLS certs "not yet valid" and breaks `dnf`. Sync the guest clock to host UTC
+  in the snapshot-restore path.
 
 ### L2 — Platform / MLOps
 Observability, lifecycle, monitoring.

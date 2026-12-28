@@ -175,10 +175,13 @@ class WorkItem:
     title: str
     category: str = "uncategorized"
     metadata: dict = field(default_factory=dict)
-    # Resources this item touches — used for conflict detection
-    # in parallel execution (e.g., ["/etc/ssh/sshd_config", "sshd.service"])
+    # Resources this item touches — e.g. ["/etc/ssh/sshd_config", "sshd.service"].
+    # Reserved for future parallel execution (resource-conflict detection);
+    # NOT yet consumed by the v5 serial harness — carried through but not read.
     resources: list[str] = field(default_factory=list)
-    # Declared dependencies — item IDs that must complete before this one
+    # Declared dependencies — item IDs that must complete before this one.
+    # Consumed by the TaskGraph for dependency ordering / blocked-state
+    # resolution (applies in serial too), not for parallelism.
     depends_on: list[str] = field(default_factory=list)
 
 
